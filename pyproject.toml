@@ -7,7 +7,9 @@ authors = [
     { name = "Niels Christian Perregaard Thorsen", email = "nielschristianthorsen@gmail.com" }
 ]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "imapclient>=4.1.0",
+]
 
 [project.scripts]
 guacamole-mail = "guacamole_mail:main"

@@ -1,9 +1,8 @@
-from mailFunctions.core import foo
+import mailFunctions.core
 
 
 def main():
-    print(foo(2))
-
+    print("hej")
 
 if __name__ == "__main__":
     main()

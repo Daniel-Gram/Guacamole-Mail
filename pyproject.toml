@@ -8,6 +8,7 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "env>=0.1.0",
     "imapclient>=4.1.0",
 ]
 

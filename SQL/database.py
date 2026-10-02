@@ -1,0 +1,57 @@
+import sqlite3
+from typing import Any, Dict, List
+
+DB_PATH = "SQL/mails.db"
+
+
+def get_db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row  # Gør at vi kan tilgå kolonner med navne (f.eks. row['subject'])
+    return conn
+
+
+def init_db():
+    """Opretter tabellen, hvis den ikke findes endnu."""
+    with get_db() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS emails (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                message_id TEXT UNIQUE,
+                sender TEXT,
+                recipient TEXT,
+                subject TEXT,
+                date_str TEXT,
+                body TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        conn.commit()
+
+
+def save_email(email_data: Dict[str, Any]) -> bool:
+    """
+    Gemmer mailen i SQLite.
+    INSERT OR IGNORE forhindrer dubletter, hvis message_id allerede findes.
+    """
+    with get_db() as conn:
+        cur = conn.execute("""
+            INSERT OR IGNORE INTO emails (message_id, sender, recipient, subject, date_str, body)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (
+            email_data.get("message_id"),
+            email_data.get("from"),
+            email_data.get("to"),
+            email_data.get("subject"),
+            email_data.get("date"),
+            email_data.get("body")
+        ))
+        conn.commit()
+        return cur.rowcount > 0  # True hvis en ny række blev sat ind
+
+
+def get_saved_emails() -> List[Dict[str, Any]]:
+    """Henter alle gemte mails ud, nyeste først."""
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM emails ORDER BY id DESC")
+        return [dict(row) for row in cur.fetchall()]

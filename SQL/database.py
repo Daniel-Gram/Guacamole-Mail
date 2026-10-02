@@ -22,6 +22,7 @@ def init_db():
                 subject TEXT,
                 date_str TEXT,
                 body TEXT,
+                mark_read BOOL,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
@@ -35,23 +36,35 @@ def save_email(email_data: Dict[str, Any]) -> bool:
     """
     with get_db() as conn:
         cur = conn.execute("""
-            INSERT OR IGNORE INTO emails (message_id, sender, recipient, subject, date_str, body)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT OR IGNORE INTO emails (message_id, sender, recipient, subject, date_str, body, mark_read)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
         """, (
             email_data.get("message_id"),
             email_data.get("from"),
             email_data.get("to"),
             email_data.get("subject"),
             email_data.get("date"),
-            email_data.get("body")
+            email_data.get("body"),
+            0
         ))
         conn.commit()
         return cur.rowcount > 0  # True hvis en ny række blev sat ind
 
 
 def get_saved_emails() -> List[Dict[str, Any]]:
+    init_db()
     """Henter alle gemte mails ud, nyeste først."""
     with get_db() as conn:
         cur = conn.cursor()
         cur.execute("SELECT * FROM emails ORDER BY id DESC")
         return [dict(row) for row in cur.fetchall()]
+
+def mark_read(ID):
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("""
+        UPDATE emails 
+        SET mark_read = 1 
+        WHERE id = ?
+        """, (ID,))
+        conn.commit()

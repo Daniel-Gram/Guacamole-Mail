@@ -8,6 +8,9 @@ from SQL.database import init_db, save_email, get_saved_emails
 
 load_dotenv()
 
+# Initialize the database to ensure tables exist
+init_db()
+
 HOST = os.getenv("HOST_IMAP")
 USERNAME = os.getenv("MAIL_USER")
 PASSWORD = os.getenv("PASSWORD")

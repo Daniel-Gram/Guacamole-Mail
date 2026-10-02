@@ -1,3 +1,31 @@
-.env
+# --- uv & virtuelle miljøer ---
 .venv/
-.venv
+env/
+venv/
+
+# --- Login & hemmeligheder ---
+.env
+*.env
+config.local.py
+
+# --- Lokale databaser & data ---
+*.db
+*.sqlite3
+mails.db
+
+# --- Python cache & build ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+build/
+dist/
+*.egg-info/
+
+# --- Editor & OS filer ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*~

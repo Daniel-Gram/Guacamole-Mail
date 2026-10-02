@@ -1,10 +1,12 @@
 import mailFunctions.inbox
 from mailFunctions.outbox import send_email
 from SQL.database import init_db, get_saved_emails, mark_read
+from TestGui import GUI
 
 def main():
+    GUI()
     init_db()
-    send_email("mariusulrichvase@gmail.com", "TISSEMAND", "HEJ MARIUS DU HAR EN STOR TISSEMAND :)")
+    #send_email("mariusulrichvase@gmail.com", "TISSEMAND", "HEJ MARIUS DU HAR EN STOR TISSEMAND :)")
     print("hej")
     test = get_saved_emails()
     test2 = get_saved_emails()

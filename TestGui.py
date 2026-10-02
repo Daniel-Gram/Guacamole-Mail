@@ -1,5 +1,6 @@
 import sys
 from dataclasses import dataclass
+from SQL.database import init_db, get_saved_emails, mark_read
 
 from PySide6.QtWidgets import (
     QApplication,
@@ -21,50 +22,16 @@ class Email:
     body: str
 
 
-EMAILS = [
-    Email(
-        "Inbox",
-        "Mette Jensen",
-        "Projektmøde på mandag",
-        "02-10-2026",
-        "Hej!\n\nKan vi mødes på mandag kl. 14 og gennemgå mailklienten?\n\nVenlig hilsen\nMette",
-    ),
-    Email(
-        "Inbox",
-        "Skolen",
-        "Frist for aflevering",
-        "01-10-2026",
-        "Hej\n\nHusk at aflevere projektet senest fredag kl. 23.59.\n\nMed venlig hilsen\nSkolen",
-    ),
-    Email(
-        "Inbox",
-        "GitHub",
-        "Welcome to GitHub",
-        "30-09-2026",
-        "Welcome!\n\nYour repository is ready to use.",
-    ),
-    Email(
-        "Sent Mails",
-        "Mette Jensen",
-        "Re: Projektmøde på mandag",
-        "02-10-2026",
-        "Hej Mette\n\nMandag kl. 14 passer fint. Vi ses!\n\nHilsen",
-    ),
-    Email(
-        "Spam",
-        "Prize Center",
-        "You won a prize!",
-        "29-09-2026",
-        "Congratulations. Click the link to claim your prize.",
-    ),
-    Email(
-        "Trash",
-        "Newsletter",
-        "September news",
-        "20-09-2026",
-        "This email has been deleted.",
-    ),
-]
+
+EMAILS = []
+for i in range(len(get_saved_emails())):
+    EMAILS.append(Email(
+            "Inbox",
+            get_saved_emails()[i]["sender"],
+            get_saved_emails()[i]["subject"],
+            get_saved_emails()[i]["date_str"],
+            get_saved_emails()[i]["body"],
+        ))
 
 
 class MainWindow(QMainWindow):
@@ -165,12 +132,11 @@ class MainWindow(QMainWindow):
         )
 
 
-def main():
+def GUI():
     app = QApplication(sys.argv)
     window = MainWindow()
     window.show()
     sys.exit(app.exec())
 
 
-if __name__ == "__main__":
-    main()
+

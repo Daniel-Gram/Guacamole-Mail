@@ -8,14 +8,14 @@ load_dotenv()
 def send_email(modtager: str, emne: str, tekst: str):
     msg = EmailMessage()
     msg["Subject"] = emne
-    msg["From"] = os.getenv("USERNAME")
+    msg["From"] = os.getenv("MAIL_USER")
     msg["To"] = modtager
     msg.set_content(tekst)
 
     # 2. Forbind og send via SMTP
     host = os.getenv("HOST_SMTP")
     port = os.getenv("PORT") 
-    user = os.getenv("USERNAME")
+    user = os.getenv("MAIL_USER")
     password =os.getenv("PASSWORD") 
 
     with smtplib.SMTP_SSL(host, port) as server:

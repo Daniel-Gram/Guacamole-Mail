@@ -1,4 +1,5 @@
 import mailFunctions.inbox
+from mailFunctions.inbox import check_for_new_email
 from mailFunctions.outbox import send_email
 from SQL.database import init_db, get_saved_emails, mark_read
 from TestGui import GUI
@@ -20,6 +21,7 @@ def new_thread():
 
 def main():
     init_db()
+    #check_for_new_email()
     # Ny tråd
     t = threading.Thread(target=new_thread, daemon=True) #daemon=Ture, gør så at "new_thread" også lukkes når "hoved thread" lukkes.
     t.start()

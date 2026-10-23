@@ -1,8 +1,10 @@
 import sys
+import time
 from dataclasses import dataclass
+from mailFunctions.inbox import check_for_new_email
 from SQL.database import init_db, get_saved_emails, mark_read
 
-from PyQt6.QtCore import QThread, pyqtSignal
+from PySide6.QtCore import QThread, Signal
 
 from PySide6.QtWidgets import (
     QApplication,
@@ -26,20 +28,32 @@ class Email:
 
 
 
-EMAILS = []
-for i in range(len(get_saved_emails())):
-    EMAILS.append(Email(
-            "Inbox",
-            get_saved_emails()[i]["sender"],
-            get_saved_emails()[i]["subject"],
-            get_saved_emails()[i]["date_str"],
-            get_saved_emails()[i]["body"],
-        ))
+
+class new_thread(QThread): # QThread meget smart..
+    emails = Signal(list)
+
+    def run(self):
+        while(1):
+            print("Henter nye mails på QThread")
+            EMAILSTEMP = []
+            check_for_new_email() # Denne funktion skal optimeres.
+            for i in range(len(get_saved_emails())):
+                EMAILSTEMP.append(Email(
+                        "Inbox", #Denne linje skal laves om til at tage alle "folders" fiks i DB nødvendigt.
+                        get_saved_emails()[i]["sender"],
+                        get_saved_emails()[i]["subject"],
+                        get_saved_emails()[i]["date_str"],
+                        get_saved_emails()[i]["body"],
+                    ))
+            self.emails.emit(EMAILSTEMP)
+            time.sleep(20) #Henter nye mails hvert 20 sekund.
 
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
+        self.EMAILS = []
+        self.update_mails()
 
         self.ui = Ui_MainWindow()
         self.ui.setupUi(self)
@@ -53,7 +67,20 @@ class MainWindow(QMainWindow):
         self.configure_resizing()
         self.configure_table()
         self.connect_signals()
+        #self.load_folder("Inbox")
+
+    def update_mails(self):
+        self.new_thread = new_thread()
+        self.new_thread.emails.connect(self.update)
+
+        self.new_thread.start()
+
+    #Hjælpe funktion til update_mails
+    def update(self, emails):
+        self.EMAILS = emails
         self.load_folder("Inbox")
+        #print(self.MAILS)
+
 
     def configure_resizing(self):
         """Set sensible proportions for the three widgets in horizontalLayout."""
@@ -96,8 +123,7 @@ class MainWindow(QMainWindow):
 
     def load_folder(self, folder):
         self.current_folder = folder
-        self.visible_emails = [email for email in EMAILS if email.folder == folder]
-
+        self.visible_emails = [email for email in self.EMAILS if email.folder == folder]
         table = self.ui.tableWidget
         table.clearContents()
         table.setRowCount(len(self.visible_emails))

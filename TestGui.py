@@ -80,10 +80,10 @@ class MainWindow(QMainWindow):
     def update(self, emails):
         self.EMAILS = emails
         if self.startup == False:
-            self.load_folder("Inbox") # Loader Inbox som STD.
+            self.load_folder("Inbox", False) # Loader Inbox som STD.
             self.startup = True
             return
-        self.load_folder(self.current_folder)
+        self.load_folder(self.current_folder, True)
 
 
     def configure_resizing(self):
@@ -116,32 +116,55 @@ class MainWindow(QMainWindow):
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
 
     def connect_signals(self):
-        self.ui.button_inbox.clicked.connect(lambda: self.load_folder("Inbox"))
-        self.ui.button_outbox.clicked.connect(lambda: self.load_folder("Sent Mails"))
-        self.ui.button_spam.clicked.connect(lambda: self.load_folder("Spam"))
-        self.ui.button_trash.clicked.connect(lambda: self.load_folder("Trash"))
+        self.ui.button_inbox.clicked.connect(lambda: self.load_folder("Inbox", False))
+        self.ui.button_outbox.clicked.connect(lambda: self.load_folder("Sent Mails", False))
+        self.ui.button_spam.clicked.connect(lambda: self.load_folder("Spam", False))
+        self.ui.button_trash.clicked.connect(lambda: self.load_folder("Trash", False))
         self.ui.tableWidget.itemSelectionChanged.connect(self.show_selected_email)
 
         self.ui.menuFile.addAction("Exit", self.close)
         self.ui.menuSettings.addAction("About", self.show_about)
 
-    def load_folder(self, folder):
+    def load_folder(self, folder, eksternal_call):
         self.current_folder = folder
-        self.visible_emails = [email for email in self.EMAILS if email.folder == folder]
+        self.visible_emails = [
+            email for email in self.EMAILS if email.folder == folder
+        ]
         table = self.ui.tableWidget
+
+        # Husker hvilken mail der var åben.
+        current_selected = table.currentRow()
+
+        # Deaktiver midlertidigt signaler..
+        table.blockSignals(True)
+
         table.clearContents()
         table.setRowCount(len(self.visible_emails))
 
         for row, email in enumerate(self.visible_emails):
-            table.setItem(row, 0, QTableWidgetItem(email.sender))
-            table.setItem(row, 1, QTableWidgetItem(email.subject))
-            table.setItem(row, 2, QTableWidgetItem(email.date))
+            table.setItem(row, 0, QTableWidgetItem(str(email.sender)))
+            table.setItem(row, 1, QTableWidgetItem(str(email.subject)))
+            table.setItem(row, 2, QTableWidgetItem(str(email.date)))
 
-        self.ui.textBrowser.clear()
-        self.statusBar().showMessage(f"{folder}: {len(self.visible_emails)} mail(s)")
+        table.blockSignals(False)
 
-        if self.visible_emails:
+        self.statusBar().showMessage(
+            f"{folder}: {len(self.visible_emails)} mail(s)"
+        )
+
+        if not self.visible_emails:
+            self.ui.textBrowser.clear()
+            return
+
+        if eksternal_call and current_selected >= 0:
+            # Sikrer at vi ikke peger ud over tabellens længde hvis mails er slettet
+            row_to_select = min(current_selected, len(self.visible_emails) - 1)
+            table.selectRow(row_to_select)
+            self.show_selected_email()
+        elif not eksternal_call:
             table.selectRow(0)
+            self.show_selected_email()
+
 
     def show_selected_email(self):
         selected_rows = self.ui.tableWidget.selectionModel().selectedRows()

@@ -46,7 +46,7 @@ class new_thread(QThread): # QThread meget smart..
                     ))
             self.emails.emit(EMAILSTEMP)
             check_for_new_email() # Denne funktion skal optimeres.
-            time.sleep(20) #Henter nye mails hvert 20 sekund.
+            time.sleep(8) #Henter nye mails hvert 20 sekund.
 
 
 class MainWindow(QMainWindow):
@@ -80,8 +80,10 @@ class MainWindow(QMainWindow):
     def update(self, emails):
         self.EMAILS = emails
         if self.startup == False:
-            self.load_folder("inbox") # Loader Inbox som STD.
+            self.load_folder("Inbox") # Loader Inbox som STD.
             self.startup = True
+            return
+        self.load_folder(self.current_folder)
 
 
     def configure_resizing(self):
@@ -125,7 +127,6 @@ class MainWindow(QMainWindow):
 
     def load_folder(self, folder):
         self.current_folder = folder
-        # Dette skal muligvis på ny tråd.
         self.visible_emails = [email for email in self.EMAILS if email.folder == folder]
         table = self.ui.tableWidget
         table.clearContents()

@@ -4,7 +4,7 @@ import email
 from email.policy import default
 import ssl
 import os
-from SQL.database import init_db, save_email, get_saved_emails
+from SQL.database import init_db, save_email, get_latest_email
 
 load_dotenv()
 
@@ -20,46 +20,51 @@ ssl_context.check_hostname = False
 ssl_context.verify_mode = ssl.CERT_NONE
 
 def check_for_new_email():
-    with IMAPClient(HOST, ssl=True, ssl_context=ssl_context, use_uid=True) as client:
-        print(f"Brugernavn: {USERNAME}")
-        print(f"Password indlæst: {'Ja' if PASSWORD else 'Nej (TOMT)'}")
-        client.login(USERNAME, PASSWORD)
-        folder_info = client.select_folder("INBOX")
+  with IMAPClient(HOST, ssl=True, ssl_context=ssl_context, use_uid=True) as client:
+    client.login(USERNAME, PASSWORD)
+    client.select_folder("INBOX")
+
+    msg_ids = client.search(["ALL"])
+    if not msg_ids:
+      return
 
 
-        print(f"{folder_info[b'EXISTS']} messages in INBOX.")
+    latest_email = get_latest_email()
+    latest_message_id = latest_email.get("message_id") if latest_email else None
 
-        msg_ids = client.search(["ALL"])
-        print(f"Fandt {len(msg_ids)} mails på serveren.")
+    # Henter 50 mails.
+    recent_ids = msg_ids[-50:]
+    response = client.fetch(recent_ids, ["RFC822"])
 
-        # (For store indbakker kan du tage f.eks. de 50 nyeste: msg_ids[-50:])
-        response = client.fetch(msg_ids[-50:], ["RFC822"])
+    nye_gemt = 0
 
-        nye_gemt = 0
-        for msg_id, data in response.items():
-            raw_bytes = data[b"RFC822"]
-            msg = email.message_from_bytes(raw_bytes, policy=default)
+    for msg_id in reversed(recent_ids):
+      raw_bytes = response[msg_id][b"RFC822"]
+      msg = email.message_from_bytes(raw_bytes, policy=default)
 
-            # Udtræk tekst (plain text først, fallback til html)
-            body = ""
-            body_part = msg.get_body(preferencelist=("plain", "html"))
-            if body_part:
-                body = body_part.get_content()
+      current_message_id = msg.get("Message-ID", str(msg_id)).strip("<>")
 
-            parsed_mail = {
-                "message_id": msg.get("Message-ID", str(msg_id)),
-                "from": msg.get("From", "Ukendt afsender"),
-                "to": msg.get("To", ""),
-                "subject": msg.get("Subject", "(Intet emne)"),
-                "date": str(msg.get("Date", "")),
-                "body": body
-            }
+      # Her stopper vi, når vi ramt den seneste mail.
+      if latest_message_id and current_message_id == latest_message_id:
+        break
 
-            # 3. Gem i SQLite
-            if save_email(parsed_mail):
-                nye_gemt += 1
+      body = ""
+      body_part = msg.get_body(preferencelist=("plain", "html"))
+      if body_part:
+        body = body_part.get_content()
 
-            print(f"Synkronisering færdig: {nye_gemt} nye mails gemt i databasen.")
-    
+      parsed_mail = {
+          "message_id": current_message_id,
+          "from": str(msg.get("From", "Ukendt afsender")),
+          "to": str(msg.get("To", "")),
+          "subject": str(msg.get("Subject", "(Intet emne)")),
+          "date": str(msg.get("Date", "")),
+          "body": body,
+      }
+
+      if save_email(parsed_mail):
+        nye_gemt += 1
+
+    print(f"Sync færdig: {nye_gemt} nye mails gemt.")
     
     

@@ -68,3 +68,12 @@ def mark_read(ID):
         WHERE id = ?
         """, (ID,))
         conn.commit()
+
+# Get latest email based on created at
+def get_latest_email() -> Dict[str, Any] | None:
+    init_db()
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM emails ORDER BY created_at DESC LIMIT 1")
+        row = cur.fetchone()
+        return dict(row) if row else None

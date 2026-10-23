@@ -6,18 +6,18 @@ from TestGui import GUI
 import threading
 
 def new_thread():
-    send_email("mariusulrichvase1293123139102@gmail.com", "TISSEMAND", "HEJ MARIUS DU HAR EN STOR TISSEMAND :)")
+    #send_email("mariusulrichvase1293123139102@gmail.com", "TISSEMAND", "HEJ MARIUS DU HAR EN STOR TISSEMAND :)")
     print("hej")
-    test = get_saved_emails()
-    test2 = get_saved_emails()
-    test3 = get_saved_emails()
-    test3 = test[0]["mark_read"]
-    test = test[0]["subject"]
-    test2 = test2[0]["id"]
-    print(test)
-    mark_read(test2)
-    print(test2)
-    print(test3)
+   # test = get_saved_emails()
+   # test2 = get_saved_emails()
+   # test3 = get_saved_emails()
+   # test3 = test[0]["mark_read"]
+   # test = test[0]["subject"]
+   # test2 = test2[0]["id"]
+   # print(test)
+   # mark_read(test2)
+   # print(test2)
+   # print(test3)
 
 def main():
     init_db()

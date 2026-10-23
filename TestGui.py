@@ -125,6 +125,7 @@ class MainWindow(QMainWindow):
 
     def load_folder(self, folder):
         self.current_folder = folder
+        # Dette skal muligvis på ny tråd.
         self.visible_emails = [email for email in self.EMAILS if email.folder == folder]
         table = self.ui.tableWidget
         table.clearContents()

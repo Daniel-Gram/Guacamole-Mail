@@ -38,7 +38,7 @@ class new_thread(QThread): # QThread meget smart..
             EMAILSTEMP = []
             for i in range(len(get_saved_emails())):
                 EMAILSTEMP.append(Email(
-                        "Inbox", #Denne linje skal laves om til at tage alle "folders" fiks i DB nødvendigt.
+                        get_saved_emails()[i]["folder"],
                         get_saved_emails()[i]["sender"],
                         get_saved_emails()[i]["subject"],
                         get_saved_emails()[i]["date_str"],

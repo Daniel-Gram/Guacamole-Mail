@@ -11,7 +11,7 @@ def get_db():
 
 
 def init_db():
-    """Opretter tabellen, hvis den ikke findes endnu."""
+    #Opretter tabellen, hvis den ikke findes endnu.
     with get_db() as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS emails (
@@ -22,6 +22,7 @@ def init_db():
                 subject TEXT,
                 date_str TEXT,
                 body TEXT,
+                folder TEXT,
                 mark_read BOOL,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
@@ -36,8 +37,8 @@ def save_email(email_data: Dict[str, Any]) -> bool:
     """
     with get_db() as conn:
         cur = conn.execute("""
-            INSERT OR IGNORE INTO emails (message_id, sender, recipient, subject, date_str, body, mark_read)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT OR IGNORE INTO emails (message_id, sender, recipient, subject, date_str, body, folder, mark_read)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             email_data.get("message_id"),
             email_data.get("from"),
@@ -45,6 +46,7 @@ def save_email(email_data: Dict[str, Any]) -> bool:
             email_data.get("subject"),
             email_data.get("date"),
             email_data.get("body"),
+            email_data.get("folder"),
             0
         ))
         conn.commit()
@@ -56,7 +58,7 @@ def get_saved_emails() -> List[Dict[str, Any]]:
     """Henter alle gemte mails ud, nyeste først."""
     with get_db() as conn:
         cur = conn.cursor()
-        cur.execute("SELECT * FROM emails ORDER BY id DESC")
+        cur.execute("SELECT * FROM emails ORDER BY date_str DESC")
         return [dict(row) for row in cur.fetchall()]
 
 def mark_read(ID):
@@ -69,11 +71,11 @@ def mark_read(ID):
         """, (ID,))
         conn.commit()
 
-# Get latest email based on created at
+# Get latest email based on date_str
 def get_latest_email() -> Dict[str, Any] | None:
-    init_db()
-    with get_db() as conn:
-        cur = conn.cursor()
-        cur.execute("SELECT * FROM emails ORDER BY created_at DESC LIMIT 1")
-        row = cur.fetchone()
-        return dict(row) if row else None
+  init_db()
+  with get_db() as conn:
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM emails ORDER BY date_str DESC LIMIT 1")
+    row = cur.fetchone()
+    return dict(row) if row else None

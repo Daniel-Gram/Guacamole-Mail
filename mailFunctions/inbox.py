@@ -5,6 +5,8 @@ from email.policy import default
 import ssl
 import os
 from SQL.database import init_db, save_email, get_latest_email
+from email.utils import parsedate_to_datetime
+
 
 load_dotenv()
 
@@ -18,6 +20,7 @@ PASSWORD = os.getenv("PASSWORD")
 ssl_context = ssl.create_default_context()
 ssl_context.check_hostname = False
 ssl_context.verify_mode = ssl.CERT_NONE
+
 
 def check_for_new_email():
   with IMAPClient(HOST, ssl=True, ssl_context=ssl_context, use_uid=True) as client:
@@ -53,13 +56,24 @@ def check_for_new_email():
       if body_part:
         body = body_part.get_content()
 
+
+      raw_date = str(msg.get("Date", ""))
+
+      try:
+        dt = parsedate_to_datetime(raw_date)
+
+        date_for_db = dt.strftime("%Y-%m-%d %H:%M:%S")
+      except Exception:
+        date_for_db = raw_date
+
       parsed_mail = {
           "message_id": current_message_id,
           "from": str(msg.get("From", "Ukendt afsender")),
           "to": str(msg.get("To", "")),
           "subject": str(msg.get("Subject", "(Intet emne)")),
-          "date": str(msg.get("Date", "")),
+          "date": date_for_db,
           "body": body,
+          "folder": "Inbox",
       }
 
       if save_email(parsed_mail):

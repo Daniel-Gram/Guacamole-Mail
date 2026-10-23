@@ -2,11 +2,10 @@ import mailFunctions.inbox
 from mailFunctions.outbox import send_email
 from SQL.database import init_db, get_saved_emails, mark_read
 from TestGui import GUI
+import threading
 
-def main():
-    GUI()
-    init_db()
-    #send_email("mariusulrichvase@gmail.com", "TISSEMAND", "HEJ MARIUS DU HAR EN STOR TISSEMAND :)")
+def new_thread():
+    send_email("mariusulrichvase1293123139102@gmail.com", "TISSEMAND", "HEJ MARIUS DU HAR EN STOR TISSEMAND :)")
     print("hej")
     test = get_saved_emails()
     test2 = get_saved_emails()
@@ -18,6 +17,13 @@ def main():
     mark_read(test2)
     print(test2)
     print(test3)
+
+def main():
+    init_db()
+    # Ny tråd
+    t = threading.Thread(target=new_thread, daemon=True) #daemon=Ture, gør så at "new_thread" også lukkes når "hoved thread" lukkes.
+    t.start()
+    GUI()
 
 if __name__ == "__main__":
     main()

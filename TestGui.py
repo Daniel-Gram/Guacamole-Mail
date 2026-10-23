@@ -2,12 +2,15 @@ import sys
 from dataclasses import dataclass
 from SQL.database import init_db, get_saved_emails, mark_read
 
+from PyQt6.QtCore import QThread, pyqtSignal
+
 from PySide6.QtWidgets import (
     QApplication,
     QHeaderView,
     QMainWindow,
     QMessageBox,
     QTableWidgetItem,
+
 )
 
 from ui_mainwindow import Ui_MainWindow

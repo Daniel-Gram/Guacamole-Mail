@@ -11,6 +11,8 @@ dependencies = [
     "dotenv>=0.9.9",
     "env>=0.1.0",
     "imapclient>=4.1.0",
+    "pyqt6>=6.11.0",
+    "pyqt6-qt6>=6.11.2",
     "pyside6>=6.11.2",
 ]
 

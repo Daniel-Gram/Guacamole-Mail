@@ -96,11 +96,12 @@ def get_outbox_mails() -> Dict[str, Any] | None:
             return [dict(row) for row in rows]
 
 def mark_sent_mails(ID):
-        with get_db() as conn:
-            cur = conn.cursor()
-            cur.execute("""
-            UPDATE emails 
-            SET email_sent = 1 
-            WHERE id = ?
-            """, (ID,))
-            conn.commit()
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("""
+        UPDATE emails 
+        SET email_sent = 1 
+        WHERE id = ?
+        """, (ID,))
+        conn.commit()
+

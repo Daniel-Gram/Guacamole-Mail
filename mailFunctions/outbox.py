@@ -29,10 +29,10 @@ def send_email(modtager: str, emne: str, tekst: str):
     except:
         return False
 
-def queue_mail(reciepent, subject, body):
+def queue_mail(recipient, subject, body):
     parsed_mail = {
         "from": "",
-        "to": reciepent,
+        "to": recipient,
         "subject": subject,
         "date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "body": body,

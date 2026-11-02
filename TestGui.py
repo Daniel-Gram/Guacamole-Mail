@@ -23,6 +23,7 @@ from ui_mainwindow import Ui_MainWindow
 class Email:
     folder: str
     sender: str
+    recipient: str
     subject: str
     date: str
     body: str
@@ -41,6 +42,7 @@ class new_thread(QThread): # QThread meget smart..
                 EMAILSTEMP.append(Email(
                         get_saved_emails()[i]["folder"],
                         get_saved_emails()[i]["sender"],
+                        get_saved_emails()[i]["recipient"],
                         get_saved_emails()[i]["subject"],
                         get_saved_emails()[i]["date_str"],
                         get_saved_emails()[i]["body"],
@@ -141,7 +143,7 @@ class MainWindow(QMainWindow):
             email for email in self.EMAILS if email.folder == folder
         ]
         table = self.ui.tableWidget
-
+        table.setHorizontalHeaderLabels(["Sender", "Subject", "Date"]) # STD kun skiftet hvis folder == Outbox
         # Husker hvilken mail der var åben.
         current_selected = table.currentRow()
 
@@ -150,11 +152,17 @@ class MainWindow(QMainWindow):
 
         table.clearContents()
         table.setRowCount(len(self.visible_emails))
-
-        for row, email in enumerate(self.visible_emails):
-            table.setItem(row, 0, QTableWidgetItem(str(email.sender)))
-            table.setItem(row, 1, QTableWidgetItem(str(email.subject)))
-            table.setItem(row, 2, QTableWidgetItem(str(email.date)))
+        if folder == "Outbox":
+            table.setHorizontalHeaderLabels(["Recipient", "Subject", "Date"])
+            for row, email in enumerate(self.visible_emails):
+                table.setItem(row, 0, QTableWidgetItem(str(email.recipient)))
+                table.setItem(row, 1, QTableWidgetItem(str(email.subject)))
+                table.setItem(row, 2, QTableWidgetItem(str(email.date)))
+        else:
+            for row, email in enumerate(self.visible_emails):
+                table.setItem(row, 0, QTableWidgetItem(str(email.sender)))
+                table.setItem(row, 1, QTableWidgetItem(str(email.subject)))
+                table.setItem(row, 2, QTableWidgetItem(str(email.date)))
 
         table.blockSignals(False)
 

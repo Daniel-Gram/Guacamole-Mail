@@ -2,8 +2,8 @@ import sys
 import time
 from dataclasses import dataclass
 from mailFunctions.inbox import check_for_new_email
-from SQL.database import init_db, get_saved_emails, mark_read, get_outbox_mails, mark_sent_mails
-from mailFunctions.outbox import send_email
+from SQL.database import get_saved_emails, mark_read, get_outbox_mails, mark_sent_mails
+from mailFunctions.outbox import send_email, queue_mail
 
 from PySide6.QtCore import QThread, Signal
 
@@ -127,7 +127,7 @@ class MainWindow(QMainWindow):
 
     def connect_signals(self):
         self.ui.button_inbox.clicked.connect(lambda: self.load_folder("Inbox", False))
-        self.ui.button_outbox.clicked.connect(lambda: self.load_folder("Sent Mails", False))
+        self.ui.button_outbox.clicked.connect(lambda: self.load_folder("Outbox", False))
         self.ui.button_spam.clicked.connect(lambda: self.load_folder("Spam", False))
         self.ui.button_trash.clicked.connect(lambda: self.load_folder("Trash", False))
         self.ui.tableWidget.itemSelectionChanged.connect(self.show_selected_email)

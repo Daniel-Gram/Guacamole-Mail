@@ -2,6 +2,8 @@ import smtplib
 from email.message import EmailMessage
 import os
 from dotenv import load_dotenv
+from SQL.database import save_email
+from datetime import datetime
 
 load_dotenv()
 
@@ -26,3 +28,15 @@ def send_email(modtager: str, emne: str, tekst: str):
             return True
     except:
         return False
+
+def queue_mail(reciepent, subject, body):
+    parsed_mail = {
+        "from": "",
+        "to": reciepent,
+        "subject": subject,
+        "date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "body": body,
+        "folder": "Outbox",
+        "email_sent": 0
+          }
+    save_email(parsed_mail)

@@ -21,9 +21,6 @@ def new_thread():
         "email_sent": 0
           }
     save_email(parsed_mail)
-    outbox_mails = get_outbox_mails() 
-    for mails in outbox_mails: 
-        print(mails["id"])
 
    # test = get_saved_emails()
    # test2 = get_saved_emails()

@@ -2,7 +2,8 @@ import sys
 import time
 from dataclasses import dataclass
 from mailFunctions.inbox import check_for_new_email
-from SQL.database import init_db, get_saved_emails, mark_read
+from SQL.database import init_db, get_saved_emails, mark_read, get_outbox_mails, mark_sent_mails
+from mailFunctions.outbox import send_email
 
 from PySide6.QtCore import QThread, Signal
 
@@ -46,6 +47,15 @@ class new_thread(QThread): # QThread meget smart..
                     ))
             self.emails.emit(EMAILSTEMP)
             check_for_new_email() # Denne funktion skal optimeres.
+
+            # Sender mails
+            outbox_mails = get_outbox_mails()
+            for mails in outbox_mails:
+                if send_email(mails["recipient"], mails["subject"], mails["body"]):
+                    print("Sender mail afsted")
+                    mark_sent_mails(mails["id"])
+            
+
             time.sleep(8) #Henter nye mails hvert 20 sekund.
 
 

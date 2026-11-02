@@ -24,6 +24,7 @@ def init_db():
                 body TEXT,
                 folder TEXT,
                 mark_read BOOL,
+                email_sent BOOL,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
@@ -37,8 +38,8 @@ def save_email(email_data: Dict[str, Any]) -> bool:
     """
     with get_db() as conn:
         cur = conn.execute("""
-            INSERT OR IGNORE INTO emails (message_id, sender, recipient, subject, date_str, body, folder, mark_read)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT OR IGNORE INTO emails (message_id, sender, recipient, subject, date_str, body, folder, mark_read, email_sent)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             email_data.get("message_id"),
             email_data.get("from"),
@@ -47,7 +48,8 @@ def save_email(email_data: Dict[str, Any]) -> bool:
             email_data.get("date"),
             email_data.get("body"),
             email_data.get("folder"),
-            0
+            0,
+            email_data.get("email_sent")
         ))
         conn.commit()
         return cur.rowcount > 0  # True hvis en ny række blev sat ind
@@ -79,3 +81,26 @@ def get_latest_email() -> Dict[str, Any] | None:
     cur.execute("SELECT * FROM emails ORDER BY date_str DESC LIMIT 1")
     row = cur.fetchone()
     return dict(row) if row else None
+
+def get_outbox_mails() -> Dict[str, Any] | None:
+    with get_db() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT * FROM emails 
+                WHERE folder = 'Outbox' AND email_sent = 0 
+                ORDER BY id DESC
+                """
+            )
+            rows = cur.fetchall()
+            return [dict(row) for row in rows]
+
+def mark_sent_mails(ID):
+        with get_db() as conn:
+            cur = conn.cursor()
+            cur.execute("""
+            UPDATE emails 
+            SET email_sent = 1 
+            WHERE id = ?
+            """, (ID,))
+            conn.commit()

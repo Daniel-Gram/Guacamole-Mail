@@ -74,6 +74,7 @@ def check_for_new_email():
           "date": date_for_db,
           "body": body,
           "folder": "Inbox",
+          "email_sent": 0
       }
 
       if save_email(parsed_mail):

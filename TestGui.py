@@ -202,7 +202,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "About",
-            "Mail Client\n\nA simple PySide6 mail client prototype.",
+            "Guacamole-Mail, a simple email client built with love and Python.\n\n",
         )
 
 

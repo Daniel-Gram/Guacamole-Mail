@@ -16,16 +16,19 @@ from PySide6.QtGui import (QAction, QBrush, QColor, QConicalGradient,
     QIcon, QImage, QKeySequence, QLinearGradient,
     QPainter, QPalette, QPixmap, QRadialGradient,
     QTransform)
-from PySide6.QtWidgets import (QApplication, QGroupBox, QHBoxLayout, QHeaderView,
-    QMainWindow, QMenu, QMenuBar, QPushButton,
-    QSizePolicy, QSpacerItem, QStatusBar, QTableWidget,
-    QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QGridLayout, QGroupBox, QHBoxLayout,
+    QHeaderView, QLineEdit, QMainWindow, QMenu,
+    QMenuBar, QPushButton, QSizePolicy, QSpacerItem,
+    QStatusBar, QTableWidget, QTableWidgetItem, QTextBrowser,
+    QVBoxLayout, QWidget)
 
 class Ui_MainWindow(object):
     def setupUi(self, MainWindow):
         if not MainWindow.objectName():
             MainWindow.setObjectName(u"MainWindow")
-        MainWindow.resize(800, 587)
+        MainWindow.resize(800, 593)
+        self.actionLogout = QAction(MainWindow)
+        self.actionLogout.setObjectName(u"actionLogout")
         self.centralwidget = QWidget(MainWindow)
         self.centralwidget.setObjectName(u"centralwidget")
         self.horizontalLayout = QHBoxLayout(self.centralwidget)
@@ -58,18 +61,35 @@ class Ui_MainWindow(object):
 
         self.verticalLayout.addItem(self.verticalSpacer)
 
+        self.SendMail = QPushButton(self.groupBox)
+        self.SendMail.setObjectName(u"SendMail")
+
+        self.verticalLayout.addWidget(self.SendMail)
+
 
         self.horizontalLayout.addWidget(self.groupBox)
 
-        self.tableWidget = QTableWidget(self.centralwidget)
+        self.groupBox_2 = QGroupBox(self.centralwidget)
+        self.groupBox_2.setObjectName(u"groupBox_2")
+        self.gridLayout = QGridLayout(self.groupBox_2)
+        self.gridLayout.setObjectName(u"gridLayout")
+        self.searchBar = QLineEdit(self.groupBox_2)
+        self.searchBar.setObjectName(u"searchBar")
+
+        self.gridLayout.addWidget(self.searchBar, 0, 0, 1, 1)
+
+        self.tableWidget = QTableWidget(self.groupBox_2)
         self.tableWidget.setObjectName(u"tableWidget")
 
-        self.horizontalLayout.addWidget(self.tableWidget)
+        self.gridLayout.addWidget(self.tableWidget, 1, 0, 1, 1)
 
-        self.textBrowser = QTextBrowser(self.centralwidget)
+        self.textBrowser = QTextBrowser(self.groupBox_2)
         self.textBrowser.setObjectName(u"textBrowser")
 
-        self.horizontalLayout.addWidget(self.textBrowser)
+        self.gridLayout.addWidget(self.textBrowser, 0, 1, 2, 1)
+
+
+        self.horizontalLayout.addWidget(self.groupBox_2)
 
         MainWindow.setCentralWidget(self.centralwidget)
         self.menubar = QMenuBar(MainWindow)
@@ -94,11 +114,16 @@ class Ui_MainWindow(object):
 
     def retranslateUi(self, MainWindow):
         MainWindow.setWindowTitle(QCoreApplication.translate("MainWindow", u"MainWindow", None))
+        self.actionLogout.setText(QCoreApplication.translate("MainWindow", u"Logout", None))
         self.groupBox.setTitle("")
         self.button_inbox.setText(QCoreApplication.translate("MainWindow", u"Inbox", None))
         self.button_outbox.setText(QCoreApplication.translate("MainWindow", u"Sent Mails", None))
         self.button_trash.setText(QCoreApplication.translate("MainWindow", u"Trash", None))
         self.button_spam.setText(QCoreApplication.translate("MainWindow", u"Spam", None))
+        self.SendMail.setText(QCoreApplication.translate("MainWindow", u"Send Mail", None))
+        self.groupBox_2.setTitle("")
+        self.searchBar.setText("")
+        self.searchBar.setPlaceholderText(QCoreApplication.translate("MainWindow", u"Search Emails", None))
         self.menuFile.setTitle(QCoreApplication.translate("MainWindow", u"File", None))
         self.menuSettings.setTitle(QCoreApplication.translate("MainWindow", u"Settings", None))
     # retranslateUi

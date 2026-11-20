@@ -1,19 +1,19 @@
 import smtplib
 import uuid
 from email.message import EmailMessage
-import os
-from dotenv import load_dotenv
-from SQL.database import save_email
+import ssl
+from SQL.database import save_email, get_credentials
 from datetime import datetime
-
-load_dotenv()
-
 
 def send_email(modtager: str, emne: str, tekst: str, cc: str = "", bcc: str = "") -> bool:
     try:
+        creds = get_credentials()
+        if not creds:
+            return False
+
         msg = EmailMessage()
         msg["Subject"] = emne
-        msg["From"] = os.getenv("MAIL_USER")
+        msg["From"] = creds["mail_user"]
         msg["To"] = modtager
         if cc:
             msg["Cc"] = cc
@@ -21,17 +21,15 @@ def send_email(modtager: str, emne: str, tekst: str, cc: str = "", bcc: str = ""
             msg["Bcc"] = bcc
         msg.set_content(tekst)
 
-        host = os.getenv("HOST_SMTP")
-        port = os.getenv("PORT")
-        user = os.getenv("MAIL_USER")
-        password = os.getenv("PASSWORD")
-
-        with smtplib.SMTP_SSL(host, port) as server:
-            server.login(user, password)
+        # 2. Forbind og send via SMTP
+        context = ssl.create_default_context()
+        with smtplib.SMTP_SSL(creds["host_smtp"], int(creds["port_smtp"]), context=context, timeout=30) as server:
+            server.login(creds["mail_user"], creds["password"])
             server.send_message(msg)
             print("Mail sendt!")
             return True
-    except:
+    except Exception as exc:
+        print(f"Kunne ikke sende mail: {type(exc).__name__}: {exc}")
         return False
 
 
@@ -39,7 +37,7 @@ def queue_mail(recipient: str, subject: str, body: str, cc: str = "", bcc: str =
     # Gemmer mailen i Outbox — baggrundstråden sender den afsted når der er net.
     parsed_mail = {
         "message_id": str(uuid.uuid4()),  # Unik ID så INSERT OR IGNORE ikke blokerer
-        "from": os.getenv("MAIL_USER", ""),
+        "from": (get_credentials() or {}).get("mail_user", ""),
         "to": recipient,
         "cc": cc,
         "bcc": bcc,

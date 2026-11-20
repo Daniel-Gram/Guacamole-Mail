@@ -3,17 +3,25 @@ import html as _html
 import re
 from dataclasses import dataclass
 
-from PySide6.QtCore import QThread, Signal, QUrl
+import imaplib
+import socket
+import ssl
+
+from PySide6.QtCore import QThread, Signal, Qt, QUrl
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QDialog, QHeaderView, QMainWindow,
-    QMessageBox, QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QFormLayout,
+    QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QSpinBox,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWebEngineCore import QWebEngineSettings
 
-from mailFunctions.inbox import check_for_new_email
-from SQL.database import get_saved_emails, get_outbox_mails, mark_sent_mails
+from mailFunctions.inbox import check_for_new_email, verify_login
+from SQL.database import (
+    get_saved_emails, get_outbox_mails, mark_sent_mails,
+    get_credentials, save_credentials, clear_credentials, clear_emails,
+)
 from mailFunctions.outbox import send_email, queue_mail
 from ui_mainwindow import Ui_MainWindow
 from ui_sendWindow import Ui_Dialog
@@ -167,6 +175,87 @@ class SendWindow(QDialog):
             super().reject()
 
 
+class LoginDialog(QDialog):
+    """Login-vindue. Gemmer kun oplysningerne hvis IMAP-login lykkes."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Log in - Guacamole-Mail")
+        self.setMinimumWidth(380)
+
+        self.user_field = QLineEdit()
+        self.user_field.setPlaceholderText("you@example.com")
+        self.password_field = QLineEdit()
+        self.password_field.setEchoMode(QLineEdit.EchoMode.Password)
+        self.imap_field = QLineEdit()
+        self.imap_field.setPlaceholderText("imap.example.com")
+        self.smtp_field = QLineEdit()
+        self.smtp_field.setPlaceholderText("smtp.example.com")
+        self.port_field = QSpinBox()
+        self.port_field.setRange(1, 65535)
+        self.port_field.setValue(465)
+
+        form = QFormLayout()
+        form.addRow("Email:", self.user_field)
+        form.addRow("Password:", self.password_field)
+        form.addRow("IMAP server:", self.imap_field)
+        form.addRow("SMTP server:", self.smtp_field)
+        form.addRow("SMTP port (SSL):", self.port_field)
+
+        self.error_label = QLabel()
+        self.error_label.setStyleSheet("color: #c0392b;")
+        self.error_label.setWordWrap(True)
+        self.error_label.hide()
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Log in")
+        buttons.accepted.connect(self.try_login)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(self.error_label)
+        layout.addWidget(buttons)
+
+    def show_error(self, message):
+        self.error_label.setText(message)
+        self.error_label.show()
+
+    def try_login(self):
+        user = self.user_field.text().strip()
+        password = self.password_field.text()
+        host_imap = self.imap_field.text().strip()
+        host_smtp = self.smtp_field.text().strip()
+        port = self.port_field.value()
+
+        if not all((user, password, host_imap, host_smtp)):
+            self.show_error("Please fill in all fields.")
+            return
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            verify_login(user, password, host_imap)
+        except ssl.SSLCertVerificationError:
+            self.show_error("The server's certificate could not be verified.")
+            return
+        except imaplib.IMAP4.error:
+            self.show_error("Wrong email or password.")
+            return
+        except (socket.gaierror, socket.timeout, ConnectionError, OSError) as exc:
+            self.show_error(f"Could not connect to {host_imap}: {exc}")
+            return
+        except Exception as exc:
+            self.show_error(f"Login failed: {exc}")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        save_credentials(user, password, host_imap, host_smtp, port)
+        self.accept()
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -235,7 +324,7 @@ class MainWindow(QMainWindow):
         self.ui.searchBar.textChanged.connect(self.filter_emails)
         self.ui.tableWidget.itemSelectionChanged.connect(self.show_selected_email)
         self.ui.menuFile.addAction(self.ui.actionLogout)
-        self.ui.actionLogout.triggered.connect(self.logout_not_configured)
+        self.ui.actionLogout.triggered.connect(self.logout)
         self.ui.menuFile.addSeparator()
         self.ui.menuFile.addAction("Exit", self.close)
         self.ui.menuSettings.addAction("About", self.show_about)
@@ -403,12 +492,42 @@ class MainWindow(QMainWindow):
             "Mail sat i kø. Baggrundstråden sender den afsted.", 10000
         )
 
-    def logout_not_configured(self):
-        QMessageBox.information(
-            self, "Logout",
-            "Logout er ikke forbundet endnu: der er ikke leveret en login/session-backend. "
-            "Brug File > Exit for at lukke programmet.",
+    def logout(self):
+        answer = QMessageBox.question(
+            self, "Log out",
+            "Log out? Your saved login and locally stored mail will be deleted.",
         )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        if self.send_window is not None:
+            if not self.send_window.confirm_discard():
+                return
+            self.send_window.accept()
+
+        # Stop baggrundstråden før vi sletter data, den bruger.
+        self.new_thread.requestInterruption()
+        self.statusBar().showMessage("Logging out...")
+        self.new_thread.wait()
+
+        clear_credentials()
+        clear_emails()
+        self.EMAILS = []
+        self.startup = False
+        self.ui.searchBar.clear()
+        self.load_folder("Inbox", False)
+
+        # Undgå at Qt lukker programmet, mens hovedvinduet er skjult.
+        app = QApplication.instance()
+        app.setQuitOnLastWindowClosed(False)
+        self.hide()
+        accepted = LoginDialog(self).exec() == QDialog.DialogCode.Accepted
+        app.setQuitOnLastWindowClosed(True)
+        if accepted:
+            self.show()
+            self.update_mails()
+        else:
+            self.close()
 
     def show_about(self):
         QMessageBox.information(
@@ -439,6 +558,9 @@ class MainWindow(QMainWindow):
 
 def GUI():
     app = QApplication(sys.argv)
+    if get_credentials() is None:
+        if LoginDialog().exec() != QDialog.DialogCode.Accepted:
+            sys.exit(0)
     window = MainWindow()
     window.show()
     sys.exit(app.exec())

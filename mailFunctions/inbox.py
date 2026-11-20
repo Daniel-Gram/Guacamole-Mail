@@ -1,30 +1,34 @@
 from imapclient import IMAPClient
-from dotenv import load_dotenv
 import email
 from email.policy import default
 import ssl
-import os
-from SQL.database import init_db, save_email, get_latest_email
+from SQL.database import init_db, save_email, get_latest_email, get_credentials
 from email.utils import parsedate_to_datetime
 
-
-load_dotenv()
 
 # Initialize the database to ensure tables exist
 init_db()
 
-HOST = os.getenv("HOST_IMAP")
-USERNAME = os.getenv("MAIL_USER")
-PASSWORD = os.getenv("PASSWORD")
 
-ssl_context = ssl.create_default_context()
-ssl_context.check_hostname = False
-ssl_context.verify_mode = ssl.CERT_NONE
+def _ssl_context():
+  # Standard-kontekst: verificerer certifikat og hostname.
+  return ssl.create_default_context()
+
+
+def verify_login(user, password, host_imap):
+  """Tester login mod IMAP-serveren. Kaster en exception hvis det fejler."""
+  with IMAPClient(host_imap, ssl=True, ssl_context=_ssl_context(), timeout=10) as client:
+    client.login(user, password)
+  return True
 
 
 def check_for_new_email():
-  with IMAPClient(HOST, ssl=True, ssl_context=ssl_context, use_uid=True) as client:
-    client.login(USERNAME, PASSWORD)
+  creds = get_credentials()
+  if not creds:
+    return
+
+  with IMAPClient(creds["host_imap"], ssl=True, ssl_context=_ssl_context(), use_uid=True, timeout=30) as client:
+    client.login(creds["mail_user"], creds["password"])
     client.select_folder("INBOX")
 
     msg_ids = client.search(["ALL"])

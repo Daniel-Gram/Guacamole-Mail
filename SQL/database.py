@@ -1,3 +1,4 @@
+import os
 import sqlite3
 from typing import Any, Dict, List
 
@@ -32,12 +33,24 @@ def init_db():
             )
         """)
         # Migration: tilføj kolonner hvis de mangler i en ældre database
-        for col in ("cc TEXT DEFAULT ''", "bcc TEXT DEFAULT ''", "body_html TEXT DEFAULT ''"):
+        for col in ("cc TEXT DEFAULT ''", "bcc TEXT DEFAULT ''", "body_html TEXT DEFAULT ''", "email_sent BOOL DEFAULT 0"):
             try:
                 conn.execute(f"ALTER TABLE emails ADD COLUMN {col}")
             except sqlite3.OperationalError:
                 pass  # Kolonnen findes allerede
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS credentials (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                mail_user TEXT NOT NULL,
+                password TEXT NOT NULL,
+                host_imap TEXT NOT NULL,
+                host_smtp TEXT NOT NULL,
+                port_smtp INTEGER NOT NULL DEFAULT 465
+            )
+        """)
         conn.commit()
+    # Kun ejeren af filen må læse databasen, da den indeholder adgangskoden.
+    os.chmod(DB_PATH, 0o600)
 
 
 def save_email(email_data: Dict[str, Any]) -> bool:
@@ -117,3 +130,33 @@ def mark_sent_mails(ID):
         """, (ID,))
         conn.commit()
 
+
+
+def save_credentials(user: str, password: str, host_imap: str, host_smtp: str, port_smtp: int):
+    """Gemmer login-oplysningerne. Der findes altid kun én række (id = 1)."""
+    init_db()
+    with get_db() as conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO credentials (id, mail_user, password, host_imap, host_smtp, port_smtp)
+            VALUES (1, ?, ?, ?, ?, ?)
+        """, (user, password, host_imap, host_smtp, int(port_smtp)))
+        conn.commit()
+
+
+def get_credentials() -> Dict[str, Any] | None:
+    init_db()
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM credentials WHERE id = 1").fetchone()
+        return dict(row) if row else None
+
+
+def clear_credentials():
+    with get_db() as conn:
+        conn.execute("DELETE FROM credentials")
+        conn.commit()
+
+
+def clear_emails():
+    with get_db() as conn:
+        conn.execute("DELETE FROM emails")
+        conn.commit()

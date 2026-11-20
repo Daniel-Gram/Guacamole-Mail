@@ -11,7 +11,7 @@ def get_db():
 
 
 def init_db():
-    #Opretter tabellen, hvis den ikke findes endnu.
+    # Opretter tabellen, hvis den ikke findes endnu.
     with get_db() as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS emails (
@@ -19,15 +19,24 @@ def init_db():
                 message_id TEXT UNIQUE,
                 sender TEXT,
                 recipient TEXT,
+                cc TEXT DEFAULT '',
+                bcc TEXT DEFAULT '',
                 subject TEXT,
                 date_str TEXT,
                 body TEXT,
+                body_html TEXT DEFAULT '',
                 folder TEXT,
                 mark_read BOOL,
                 email_sent BOOL,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        # Migration: tilføj kolonner hvis de mangler i en ældre database
+        for col in ("cc TEXT DEFAULT ''", "bcc TEXT DEFAULT ''", "body_html TEXT DEFAULT ''"):
+            try:
+                conn.execute(f"ALTER TABLE emails ADD COLUMN {col}")
+            except sqlite3.OperationalError:
+                pass  # Kolonnen findes allerede
         conn.commit()
 
 
@@ -38,18 +47,21 @@ def save_email(email_data: Dict[str, Any]) -> bool:
     """
     with get_db() as conn:
         cur = conn.execute("""
-            INSERT OR IGNORE INTO emails (message_id, sender, recipient, subject, date_str, body, folder, mark_read, email_sent)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT OR IGNORE INTO emails (message_id, sender, recipient, cc, bcc, subject, date_str, body, body_html, folder, mark_read, email_sent)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             email_data.get("message_id"),
             email_data.get("from"),
             email_data.get("to"),
+            email_data.get("cc", ""),
+            email_data.get("bcc", ""),
             email_data.get("subject"),
             email_data.get("date"),
             email_data.get("body"),
+            email_data.get("body_html", ""),
             email_data.get("folder"),
             0,
-            email_data.get("email_sent")
+            email_data.get("email_sent", 0),
         ))
         conn.commit()
         return cur.rowcount > 0  # True hvis en ny række blev sat ind
@@ -89,7 +101,7 @@ def get_outbox_mails() -> Dict[str, Any] | None:
                 """
                 SELECT * FROM emails 
                 WHERE folder = 'Outbox' AND email_sent = 0 
-                ORDER BY id DESC
+                ORDER BY id ASC
                 """
             )
             rows = cur.fetchall()

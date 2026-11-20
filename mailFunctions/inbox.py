@@ -52,9 +52,21 @@ def check_for_new_email():
         break
 
       body = ""
-      body_part = msg.get_body(preferencelist=("plain", "html"))
-      if body_part:
-        body = body_part.get_content()
+      body_html = ""
+
+      # Hent plain text og HTML hver for sig — vi gemmer begge dele
+      plain_part = msg.get_body(preferencelist=("plain",))
+      html_part = msg.get_body(preferencelist=("html",))
+
+      if plain_part:
+        body = plain_part.get_content()
+      if html_part:
+        body_html = html_part.get_content()
+
+      # Fallback: hvis kun HTML, lav en simpel plain text version
+      if not body and body_html:
+        import re
+        body = re.sub(r"<[^>]+>", "", body_html).strip()
 
 
       raw_date = str(msg.get("Date", ""))
@@ -73,6 +85,7 @@ def check_for_new_email():
           "subject": str(msg.get("Subject", "(Intet emne)")),
           "date": date_for_db,
           "body": body,
+          "body_html": body_html,
           "folder": "Inbox",
           "email_sent": 0
       }

@@ -6,7 +6,7 @@ import threading
 
 def new_thread():
 
-    print("hej")
+    print("Background thread started")
 
 
 
@@ -23,11 +23,11 @@ def new_thread():
 
 def main():
     init_db()
-    #queue_mail("nielschristianthorsen@gmail.com","test med tid", "halløj Niels, du er den sejeste på kloden")
+    #queue_mail("someone@example.com", "Test with time", "Hello, this is a test message")
     
     #check_for_new_email()
-    # Ny tråd
-    t = threading.Thread(target=new_thread, daemon=True) #daemon=Ture, gør så at "new_thread" også lukkes når "hoved thread" lukkes.
+    # New thread
+    t = threading.Thread(target=new_thread, daemon=True) # daemon=True makes "new_thread" stop when the main thread stops.
     t.start()
     GUI()
 

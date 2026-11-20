@@ -7,12 +7,12 @@ DB_PATH = "SQL/mails.db"
 
 def get_db():
     conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row  # Gør at vi kan tilgå kolonner med navne (f.eks. row['subject'])
+    conn.row_factory = sqlite3.Row  # Lets us access columns by name (e.g. row['subject'])
     return conn
 
 
 def init_db():
-    # Opretter tabellen, hvis den ikke findes endnu.
+    # Creates the tables if they do not exist yet.
     with get_db() as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS emails (
@@ -32,12 +32,12 @@ def init_db():
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
-        # Migration: tilføj kolonner hvis de mangler i en ældre database
+        # Migration: add columns that are missing in an older database
         for col in ("cc TEXT DEFAULT ''", "bcc TEXT DEFAULT ''", "body_html TEXT DEFAULT ''", "email_sent BOOL DEFAULT 0"):
             try:
                 conn.execute(f"ALTER TABLE emails ADD COLUMN {col}")
             except sqlite3.OperationalError:
-                pass  # Kolonnen findes allerede
+                pass  # The column already exists
         conn.execute("""
             CREATE TABLE IF NOT EXISTS credentials (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -49,14 +49,14 @@ def init_db():
             )
         """)
         conn.commit()
-    # Kun ejeren af filen må læse databasen, da den indeholder adgangskoden.
+    # Only the file owner may read the database, since it contains the password.
     os.chmod(DB_PATH, 0o600)
 
 
 def save_email(email_data: Dict[str, Any]) -> bool:
     """
-    Gemmer mailen i SQLite.
-    INSERT OR IGNORE forhindrer dubletter, hvis message_id allerede findes.
+    Saves the mail in SQLite.
+    INSERT OR IGNORE prevents duplicates if the message_id already exists.
     """
     with get_db() as conn:
         cur = conn.execute("""
@@ -77,12 +77,12 @@ def save_email(email_data: Dict[str, Any]) -> bool:
             email_data.get("email_sent", 0),
         ))
         conn.commit()
-        return cur.rowcount > 0  # True hvis en ny række blev sat ind
+        return cur.rowcount > 0  # True if a new row was inserted
 
 
 def get_saved_emails() -> List[Dict[str, Any]]:
     init_db()
-    """Henter alle gemte mails ud, nyeste først."""
+    """Returns all saved mails, newest first."""
     with get_db() as conn:
         cur = conn.cursor()
         cur.execute("SELECT * FROM emails ORDER BY date_str DESC")
@@ -133,7 +133,7 @@ def mark_sent_mails(ID):
 
 
 def save_credentials(user: str, password: str, host_imap: str, host_smtp: str, port_smtp: int):
-    """Gemmer login-oplysningerne. Der findes altid kun én række (id = 1)."""
+    """Saves the login details. There is only ever one row (id = 1)."""
     init_db()
     with get_db() as conn:
         conn.execute("""

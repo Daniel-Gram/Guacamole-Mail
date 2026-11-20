@@ -11,7 +11,7 @@
    </rect>
   </property>
   <property name="windowTitle">
-   <string>MainWindow</string>
+   <string>Guacamole Mail</string>
   </property>
   <widget class="QWidget" name="centralwidget">
    <layout class="QHBoxLayout" name="horizontalLayout">
@@ -31,7 +31,7 @@
        <item>
         <widget class="QPushButton" name="button_outbox">
          <property name="text">
-          <string>Sent Mails</string>
+          <string>Sent</string>
          </property>
         </widget>
        </item>
@@ -65,7 +65,7 @@
        <item>
         <widget class="QPushButton" name="SendMail">
          <property name="text">
-          <string>Send Mail</string>
+          <string>Compose</string>
          </property>
         </widget>
        </item>
@@ -84,7 +84,7 @@
           <string/>
          </property>
          <property name="placeholderText">
-          <string>Search Emails</string>
+          <string>Search mail…</string>
          </property>
         </widget>
        </item>
@@ -115,7 +115,7 @@
    </widget>
    <widget class="QMenu" name="menuSettings">
     <property name="title">
-     <string>Settings</string>
+     <string>Help</string>
     </property>
    </widget>
    <addaction name="menuFile"/>
@@ -124,7 +124,7 @@
   <widget class="QStatusBar" name="statusbar"/>
   <action name="actionLogout">
    <property name="text">
-    <string>Logout</string>
+    <string>Log out</string>
    </property>
   </action>
  </widget>

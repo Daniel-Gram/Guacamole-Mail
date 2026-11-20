@@ -113,18 +113,18 @@ class Ui_MainWindow(object):
     # setupUi
 
     def retranslateUi(self, MainWindow):
-        MainWindow.setWindowTitle(QCoreApplication.translate("MainWindow", u"MainWindow", None))
-        self.actionLogout.setText(QCoreApplication.translate("MainWindow", u"Logout", None))
+        MainWindow.setWindowTitle(QCoreApplication.translate("MainWindow", u"Guacamole Mail", None))
+        self.actionLogout.setText(QCoreApplication.translate("MainWindow", u"Log out", None))
         self.groupBox.setTitle("")
         self.button_inbox.setText(QCoreApplication.translate("MainWindow", u"Inbox", None))
-        self.button_outbox.setText(QCoreApplication.translate("MainWindow", u"Sent Mails", None))
+        self.button_outbox.setText(QCoreApplication.translate("MainWindow", u"Sent", None))
         self.button_trash.setText(QCoreApplication.translate("MainWindow", u"Trash", None))
         self.button_spam.setText(QCoreApplication.translate("MainWindow", u"Spam", None))
-        self.SendMail.setText(QCoreApplication.translate("MainWindow", u"Send Mail", None))
+        self.SendMail.setText(QCoreApplication.translate("MainWindow", u"Compose", None))
         self.groupBox_2.setTitle("")
         self.searchBar.setText("")
-        self.searchBar.setPlaceholderText(QCoreApplication.translate("MainWindow", u"Search Emails", None))
+        self.searchBar.setPlaceholderText(QCoreApplication.translate("MainWindow", u"Search mail\u2026", None))
         self.menuFile.setTitle(QCoreApplication.translate("MainWindow", u"File", None))
-        self.menuSettings.setTitle(QCoreApplication.translate("MainWindow", u"Settings", None))
+        self.menuSettings.setTitle(QCoreApplication.translate("MainWindow", u"Help", None))
     # retranslateUi
 

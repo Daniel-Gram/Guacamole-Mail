@@ -11,12 +11,12 @@ init_db()
 
 
 def _ssl_context():
-  # Standard-kontekst: verificerer certifikat og hostname.
+  # Default context: verifies the certificate and hostname.
   return ssl.create_default_context()
 
 
 def verify_login(user, password, host_imap):
-  """Tester login mod IMAP-serveren. Kaster en exception hvis det fejler."""
+  """Tests the login against the IMAP server. Raises an exception if it fails."""
   with IMAPClient(host_imap, ssl=True, ssl_context=_ssl_context(), timeout=10) as client:
     client.login(user, password)
   return True
@@ -39,11 +39,11 @@ def check_for_new_email():
     latest_email = get_latest_email()
     latest_message_id = latest_email.get("message_id") if latest_email else None
 
-    # Henter 50 mails.
+    # Fetch the 50 most recent mails.
     recent_ids = msg_ids[-50:]
     response = client.fetch(recent_ids, ["RFC822"])
 
-    nye_gemt = 0
+    new_saved = 0
 
     for msg_id in reversed(recent_ids):
       raw_bytes = response[msg_id][b"RFC822"]
@@ -51,14 +51,14 @@ def check_for_new_email():
 
       current_message_id = msg.get("Message-ID", str(msg_id)).strip("<>")
 
-      # Her stopper vi, når vi ramt den seneste mail.
+      # Stop once we reach the newest mail we already have.
       if latest_message_id and current_message_id == latest_message_id:
         break
 
       body = ""
       body_html = ""
 
-      # Hent plain text og HTML hver for sig — vi gemmer begge dele
+      # Get plain text and HTML separately; we store both
       plain_part = msg.get_body(preferencelist=("plain",))
       html_part = msg.get_body(preferencelist=("html",))
 
@@ -67,7 +67,7 @@ def check_for_new_email():
       if html_part:
         body_html = html_part.get_content()
 
-      # Fallback: hvis kun HTML, lav en simpel plain text version
+      # Fallback: if there is only HTML, make a simple plain-text version
       if not body and body_html:
         import re
         body = re.sub(r"<[^>]+>", "", body_html).strip()
@@ -84,9 +84,9 @@ def check_for_new_email():
 
       parsed_mail = {
           "message_id": current_message_id,
-          "from": str(msg.get("From", "Ukendt afsender")),
+          "from": str(msg.get("From", "Unknown sender")),
           "to": str(msg.get("To", "")),
-          "subject": str(msg.get("Subject", "(Intet emne)")),
+          "subject": str(msg.get("Subject", "(no subject)")),
           "date": date_for_db,
           "body": body,
           "body_html": body_html,
@@ -95,8 +95,8 @@ def check_for_new_email():
       }
 
       if save_email(parsed_mail):
-        nye_gemt += 1
+        new_saved += 1
 
-    print(f"Sync færdig: {nye_gemt} nye mails gemt.")
+    print(f"Sync finished: {new_saved} new mails saved.")
     
     

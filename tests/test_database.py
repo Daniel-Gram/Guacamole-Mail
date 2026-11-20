@@ -6,8 +6,8 @@ from mailFunctions.outbox import queue_mail
 @pytest.fixture(autouse=True)
 def setup_test_db(tmp_path, monkeypatch):
     """
-    Opretter en frisk, midlertidig SQLite-database for hver test,
-    så den rigtige database (SQL/mails.db) ikke bliver påvirket.
+    Creates a fresh, temporary SQLite database for each test,
+    so the real database (SQL/mails.db) is not affected.
     """
     test_db_file = tmp_path / "test_mails.db"
     monkeypatch.setattr(database, "DB_PATH", str(test_db_file))
@@ -15,39 +15,39 @@ def setup_test_db(tmp_path, monkeypatch):
 
 
 def test_save_email_and_avoid_duplicates():
-    """Tester at en mail gemmes, og at dubletter (samme message_id) afvises."""
+    """Tests that a mail is saved and that duplicates (same message_id) are rejected."""
     sample_email = {
         "message_id": "unique-id-12345",
         "from": "sender@test.com",
         "to": "receiver@test.com",
-        "subject": "Test Emne",
+        "subject": "Test Subject",
         "date": "2026-11-20 12:00:00",
-        "body": "Dette er en simpel test.",
+        "body": "This is a simple test.",
         "folder": "Inbox",
         "email_sent": 0,
     }
 
-    # 1. Gem mailen første gang -> forventer True
+    # 1. Save the mail the first time -> expect True
     assert database.save_email(sample_email) is True
 
-    # 2. Forsøg at gemme med samme message_id igen -> forventer False (dublet afvises)
+    # 2. Try saving with the same message_id again -> expect False (duplicate rejected)
     assert database.save_email(sample_email) is False
 
-    # 3. Verificer at der kun er 1 mail i databasen
+    # 3. Check that there is only 1 mail in the database
     saved_mails = database.get_saved_emails()
     assert len(saved_mails) == 1
-    assert saved_mails[0]["subject"] == "Test Emne"
+    assert saved_mails[0]["subject"] == "Test Subject"
 
 
 def test_mark_email_as_read():
-    """Tester at en ulæst mail kan markeres som læst."""
+    """Tests that an unread mail can be marked as read."""
     sample_email = {
         "message_id": "read-test-id",
         "from": "sender@test.com",
         "to": "receiver@test.com",
-        "subject": "Læse-test",
+        "subject": "Read test",
         "date": "2026-11-20 12:00:00",
-        "body": "Indhold",
+        "body": "Content",
         "folder": "Inbox",
         "email_sent": 0,
     }
@@ -56,26 +56,26 @@ def test_mark_email_as_read():
     email_id = emails[0]["id"]
     assert emails[0]["mark_read"] == 0
 
-    # Marker som læst
+    # Mark as read
     database.mark_read(email_id)
 
-    # Verificer at mark_read nu er 1
+    # Check that mark_read is now 1
     updated_emails = database.get_saved_emails()
     assert updated_emails[0]["mark_read"] == 1
 
 
 def test_queue_mail_creates_outbox_entry():
-    """Tester at queue_mail lægger en mail i Outbox mappen."""
+    """Tests that queue_mail puts a mail in the Outbox folder."""
     success = queue_mail(
-        recipient="modtager@test.dk",
-        subject="Udgående test",
-        body="Hej verden",
+        recipient="recipient@test.dk",
+        subject="Outgoing test",
+        body="Hello world",
         cc="cc@test.dk"
     )
     assert success is True
 
     outbox = database.get_outbox_mails()
     assert len(outbox) == 1
-    assert outbox[0]["recipient"] == "modtager@test.dk"
+    assert outbox[0]["recipient"] == "recipient@test.dk"
     assert outbox[0]["folder"] == "Outbox"
     assert outbox[0]["email_sent"] == 0

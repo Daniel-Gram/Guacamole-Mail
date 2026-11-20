@@ -8,7 +8,7 @@ import imaplib
 import socket
 import ssl
 
-from PySide6.QtCore import QThread, Signal, Qt, QUrl
+from PySide6.QtCore import QSettings, QThread, Signal, Qt, QUrl
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QDialog, QFormLayout, QFrame,
@@ -19,6 +19,7 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 
 import theme
+from send_animation import SendAnimation
 from mailFunctions.inbox import check_for_new_email, verify_login
 from SQL.database import (
     get_saved_emails, get_outbox_mails, mark_sent_mails, mark_read,
@@ -271,7 +272,7 @@ class LoginDialog(QDialog):
         self.password_field.setPlaceholderText("Password or app password")
         self.password_field.setEchoMode(QLineEdit.EchoMode.Password)
 
-        # Server settings are filled in automatically and hidden until needed
+        # Server settings are filled in automatically from the email address
         self.imap_field = QLineEdit()
         self.imap_field.setPlaceholderText("imap.example.com")
         self.smtp_field = QLineEdit()
@@ -279,19 +280,10 @@ class LoginDialog(QDialog):
         self.port_field = QSpinBox()
         self.port_field.setRange(1, 65535)
         self.port_field.setValue(465)
+        self.port_field.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
 
-        server_form = QFormLayout()
-        server_form.addRow("IMAP server", self.imap_field)
-        server_form.addRow("SMTP server", self.smtp_field)
-        server_form.addRow("SMTP port (SSL)", self.port_field)
-        self.server_box = QWidget()
-        self.server_box.setLayout(server_form)
-        self.server_box.hide()
-
-        self.server_toggle = QPushButton("▸ Server settings")
-        set_property(self.server_toggle, "link")
-        self.server_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.server_toggle.clicked.connect(lambda: self.show_servers(not self.server_box.isVisible()))
+        server_heading = QLabel("Server settings (filled in for you)")
+        server_heading.setObjectName("hint")
 
         hint = QLabel("Tip: Gmail and Yahoo need an app password, not your normal password.")
         hint.setObjectName("hint")
@@ -300,6 +292,12 @@ class LoginDialog(QDialog):
         self.error_label = QLabel()
         self.error_label.setObjectName("errorLabel")
         self.error_label.setWordWrap(True)
+        # Keep the error's space reserved so the window never resizes
+        # (resizing a dialog at runtime misbehaves on Wayland)
+        policy = self.error_label.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self.error_label.setSizePolicy(policy)
+        self.error_label.setText(" \n ")
         self.error_label.hide()
 
         self.login_button = QPushButton("Sign in")
@@ -315,8 +313,13 @@ class LoginDialog(QDialog):
         buttons.addWidget(self.login_button)
 
         form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         form.addRow("Email", self.user_field)
         form.addRow("Password", self.password_field)
+        form.addRow(server_heading)
+        form.addRow("IMAP server", self.imap_field)
+        form.addRow("SMTP server", self.smtp_field)
+        form.addRow("SMTP port (SSL)", self.port_field)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 28, 32, 24)
@@ -326,8 +329,6 @@ class LoginDialog(QDialog):
         layout.addWidget(subtitle)
         layout.addSpacing(12)
         layout.addLayout(form)
-        layout.addWidget(self.server_toggle)
-        layout.addWidget(self.server_box)
         layout.addWidget(hint)
         layout.addWidget(self.error_label)
         layout.addSpacing(8)
@@ -340,11 +341,6 @@ class LoginDialog(QDialog):
 
     def mark_servers_edited(self, *_):
         self._servers_edited = True
-
-    def show_servers(self, visible):
-        self.server_box.setVisible(visible)
-        self.server_toggle.setText(("▾" if visible else "▸") + " Server settings")
-        self.adjustSize()
 
     def suggest_servers(self, text):
         # Fill in the servers from the email domain, unless the user typed their own
@@ -373,7 +369,6 @@ class LoginDialog(QDialog):
             self.show_error("Please enter your email and password.")
             return
         if not host_imap or not host_smtp:
-            self.show_servers(True)
             self.show_error("Please fill in the server settings.")
             return
 
@@ -385,14 +380,12 @@ class LoginDialog(QDialog):
         try:
             verify_login(user, password, host_imap)
         except ssl.SSLCertVerificationError:
-            self.show_servers(True)
             self.show_error("The server's security certificate could not be verified. Check the IMAP server name.")
             return
         except imaplib.IMAP4.error:
             self.show_error("Wrong email or password.")
             return
         except (socket.gaierror, socket.timeout, ConnectionError, OSError):
-            self.show_servers(True)
             self.show_error(f"Could not reach {host_imap}. Check the server name and your internet connection.")
             return
         except Exception as exc:
@@ -482,6 +475,8 @@ class MainWindow(QMainWindow):
         self.selected_id = None
         self.send_window = None
         self.worker = None
+        self.send_animation = None
+        self.settings = QSettings("Guacamole", "Mail")
         self._closing = False
 
         self.setWindowTitle(APP_NAME)
@@ -681,8 +676,16 @@ class MainWindow(QMainWindow):
         exit_action.setShortcut(QKeySequence("Ctrl+Q"))
         exit_action.triggered.connect(self.close)
 
+        self.animation_action = QAction("Play send animation", self, checkable=True)
+        self.animation_action.setChecked(self.settings.value("play_send_animation", True, type=bool))
+        self.animation_action.toggled.connect(
+            lambda on: self.settings.setValue("play_send_animation", on)
+        )
+
         file_menu.addAction(self.compose_action)
         file_menu.addAction(self.refresh_action)
+        file_menu.addSeparator()
+        file_menu.addAction(self.animation_action)
         file_menu.addSeparator()
         file_menu.addAction(self.ui.actionLogout)
         file_menu.addAction(exit_action)
@@ -890,6 +893,24 @@ class MainWindow(QMainWindow):
     def on_mail_queued(self):
         self.statusBar().showMessage("Message queued – it will be sent in a moment.", 8000)
         self.refresh_now()
+        if self.animation_action.isChecked():
+            self.play_send_animation()
+
+    def play_send_animation(self):
+        # Guac folds the mail and bats it away with a tortilla chip
+        if self.send_animation is not None:
+            try:
+                self.send_animation.finish()
+            except RuntimeError:
+                pass  # Already deleted by Qt
+        anim = SendAnimation(self)
+        anim.destroyed.connect(lambda _obj=None, a=anim: self._forget_animation(a))
+        self.send_animation = anim
+        anim.start()
+
+    def _forget_animation(self, anim):
+        if self.send_animation is anim:
+            self.send_animation = None
 
     # --- Account -----------------------------------------------------------
     def update_account_label(self):

@@ -211,6 +211,7 @@ QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox {{
     border: 1px solid {BORDER};
     border-radius: 8px;
     padding: 7px 10px;
+    min-height: 20px;
     selection-background-color: {FLESH_BORDER};
     selection-color: {TEXT};
 }}

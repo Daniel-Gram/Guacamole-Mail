@@ -79,3 +79,14 @@ def test_queue_mail_creates_outbox_entry():
     assert outbox[0]["recipient"] == "recipient@test.dk"
     assert outbox[0]["folder"] == "Outbox"
     assert outbox[0]["email_sent"] == 0
+
+
+def test_get_latest_email_per_folder():
+    """get_latest_email(folder) only looks at that folder."""
+    base = {"from": "a@test.com", "to": "b@test.com", "subject": "s", "body": "b", "email_sent": 0}
+    database.save_email({**base, "message_id": "inbox-new", "date": "2026-11-25 12:00:00", "folder": "Inbox"})
+    database.save_email({**base, "message_id": "sent-old", "date": "2026-11-20 12:00:00", "folder": "Outbox", "email_sent": 1})
+
+    assert database.get_latest_email()["message_id"] == "inbox-new"
+    assert database.get_latest_email("Outbox")["message_id"] == "sent-old"
+    assert database.get_latest_email("Inbox")["message_id"] == "inbox-new"

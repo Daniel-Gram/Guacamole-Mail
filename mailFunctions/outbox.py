@@ -1,11 +1,11 @@
 import smtplib
-import uuid
 from email.message import EmailMessage
 import ssl
 from SQL.database import save_email, get_credentials
 from datetime import datetime
+from email.utils import make_msgid
 
-def send_email(recipient: str, subject: str, body: str, cc: str = "", bcc: str = "") -> bool:
+def send_email(recipient: str, subject: str, body: str, cc: str = "", bcc: str = "", message_id: str = "") -> bool:
     try:
         creds = get_credentials()
         if not creds:
@@ -19,6 +19,9 @@ def send_email(recipient: str, subject: str, body: str, cc: str = "", bcc: str =
             msg["Cc"] = cc
         if bcc:
             msg["Bcc"] = bcc
+        if message_id:
+            # Same ID as the local row, so the copy synced back from the server's Sent folder is not a duplicate
+            msg["Message-ID"] = f"<{message_id}>"
         msg.set_content(body)
 
         # Connect and send over SMTP with a verified TLS connection
@@ -36,7 +39,7 @@ def send_email(recipient: str, subject: str, body: str, cc: str = "", bcc: str =
 def queue_mail(recipient: str, subject: str, body: str, cc: str = "", bcc: str = "") -> bool:
     # Saves the mail to the Outbox; the background thread sends it when online.
     parsed_mail = {
-        "message_id": str(uuid.uuid4()),  # Unique ID so INSERT OR IGNORE does not skip it
+        "message_id": make_msgid().strip("<>"),  # Unique ID; also used as the sent Message-ID header
         "from": (get_credentials() or {}).get("mail_user", ""),
         "to": recipient,
         "cc": cc,

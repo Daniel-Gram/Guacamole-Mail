@@ -1,8 +1,9 @@
 from imapclient import IMAPClient
+from imapclient.imapclient import SENT
 import email
+import re
 from email.policy import default
 import ssl
-import truststore
 from SQL.database import init_db, save_email, get_latest_email, get_credentials
 from email.utils import parsedate_to_datetime
 
@@ -13,7 +14,7 @@ init_db()
 
 def _ssl_context():
   # Default context: verifies the certificate and hostname.
-  return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+  return ssl.create_default_context()
 
 
 def verify_login(user, password, host_imap):
@@ -23,6 +24,75 @@ def verify_login(user, password, host_imap):
   return True
 
 
+def _parse_message(raw_bytes, msg_id, db_folder, email_sent):
+  """Turns a raw RFC822 message into the dict that save_email() expects."""
+  msg = email.message_from_bytes(raw_bytes, policy=default)
+
+  body = ""
+  body_html = ""
+
+  # Get plain text and HTML separately; we store both
+  plain_part = msg.get_body(preferencelist=("plain",))
+  html_part = msg.get_body(preferencelist=("html",))
+
+  if plain_part:
+    body = plain_part.get_content()
+  if html_part:
+    body_html = html_part.get_content()
+
+  # Fallback: if there is only HTML, make a simple plain-text version
+  if not body and body_html:
+    body = re.sub(r"<[^>]+>", "", body_html).strip()
+
+  raw_date = str(msg.get("Date", ""))
+  try:
+    date_for_db = parsedate_to_datetime(raw_date).strftime("%Y-%m-%d %H:%M:%S")
+  except Exception:
+    date_for_db = raw_date
+
+  return {
+      "message_id": str(msg.get("Message-ID", str(msg_id))).strip().strip("<>"),
+      "from": str(msg.get("From", "Unknown sender")),
+      "to": str(msg.get("To", "")),
+      "cc": str(msg.get("Cc", "")),
+      "bcc": str(msg.get("Bcc", "")),
+      "subject": str(msg.get("Subject", "(no subject)")),
+      "date": date_for_db,
+      "body": body,
+      "body_html": body_html,
+      "folder": db_folder,
+      "email_sent": email_sent,
+  }
+
+
+def _sync_folder(client, imap_folder, db_folder, email_sent):
+  """Fetches the 50 newest mails of an IMAP folder into a local DB folder. Returns how many were new."""
+  client.select_folder(imap_folder, readonly=True)
+
+  msg_ids = client.search(["ALL"])
+  if not msg_ids:
+    return 0
+
+  latest_email = get_latest_email(db_folder)
+  latest_message_id = latest_email.get("message_id") if latest_email else None
+
+  recent_ids = msg_ids[-50:]
+  response = client.fetch(recent_ids, ["RFC822"])
+
+  new_saved = 0
+  for msg_id in reversed(recent_ids):
+    parsed_mail = _parse_message(response[msg_id][b"RFC822"], msg_id, db_folder, email_sent)
+
+    # Stop once we reach the newest mail we already have.
+    if latest_message_id and parsed_mail["message_id"] == latest_message_id:
+      break
+
+    if save_email(parsed_mail):
+      new_saved += 1
+
+  return new_saved
+
+
 def check_for_new_email():
   creds = get_credentials()
   if not creds:
@@ -30,74 +100,14 @@ def check_for_new_email():
 
   with IMAPClient(creds["host_imap"], ssl=True, ssl_context=_ssl_context(), use_uid=True, timeout=30) as client:
     client.login(creds["mail_user"], creds["password"])
-    client.select_folder("INBOX")
 
-    msg_ids = client.search(["ALL"])
-    if not msg_ids:
-      return
+    new_inbox = _sync_folder(client, "INBOX", "Inbox", 0)
 
+    # The Sent folder has different names per provider ("Sent", "[Gmail]/Sent Mail", ...)
+    new_sent = 0
+    sent_folder = client.find_special_folder(SENT)
+    if sent_folder:
+      # Stored as "Outbox" (shown as "Sent") with email_sent=1 so it is never re-sent.
+      new_sent = _sync_folder(client, sent_folder, "Outbox", 1)
 
-    latest_email = get_latest_email()
-    latest_message_id = latest_email.get("message_id") if latest_email else None
-
-    # Fetch the 50 most recent mails.
-    recent_ids = msg_ids[-50:]
-    response = client.fetch(recent_ids, ["RFC822"])
-
-    new_saved = 0
-
-    for msg_id in reversed(recent_ids):
-      raw_bytes = response[msg_id][b"RFC822"]
-      msg = email.message_from_bytes(raw_bytes, policy=default)
-
-      current_message_id = msg.get("Message-ID", str(msg_id)).strip("<>")
-
-      # Stop once we reach the newest mail we already have.
-      if latest_message_id and current_message_id == latest_message_id:
-        break
-
-      body = ""
-      body_html = ""
-
-      # Get plain text and HTML separately; we store both
-      plain_part = msg.get_body(preferencelist=("plain",))
-      html_part = msg.get_body(preferencelist=("html",))
-
-      if plain_part:
-        body = plain_part.get_content()
-      if html_part:
-        body_html = html_part.get_content()
-
-      # Fallback: if there is only HTML, make a simple plain-text version
-      if not body and body_html:
-        import re
-        body = re.sub(r"<[^>]+>", "", body_html).strip()
-
-
-      raw_date = str(msg.get("Date", ""))
-
-      try:
-        dt = parsedate_to_datetime(raw_date)
-
-        date_for_db = dt.strftime("%Y-%m-%d %H:%M:%S")
-      except Exception:
-        date_for_db = raw_date
-
-      parsed_mail = {
-          "message_id": current_message_id,
-          "from": str(msg.get("From", "Unknown sender")),
-          "to": str(msg.get("To", "")),
-          "subject": str(msg.get("Subject", "(no subject)")),
-          "date": date_for_db,
-          "body": body,
-          "body_html": body_html,
-          "folder": "Inbox",
-          "email_sent": 0
-      }
-
-      if save_email(parsed_mail):
-        new_saved += 1
-
-    print(f"Sync finished: {new_saved} new mails saved.")
-    
-    
+    print(f"Sync finished: {new_inbox} new inbox mails, {new_sent} new sent mails saved.")

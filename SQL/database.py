@@ -99,11 +99,14 @@ def mark_read(ID):
         conn.commit()
 
 # Get latest email based on date_str
-def get_latest_email() -> Dict[str, Any] | None:
+def get_latest_email(folder: str | None = None) -> Dict[str, Any] | None:
   init_db()
   with get_db() as conn:
     cur = conn.cursor()
-    cur.execute("SELECT * FROM emails ORDER BY date_str DESC LIMIT 1")
+    if folder:
+      cur.execute("SELECT * FROM emails WHERE folder = ? ORDER BY date_str DESC LIMIT 1", (folder,))
+    else:
+      cur.execute("SELECT * FROM emails ORDER BY date_str DESC LIMIT 1")
     row = cur.fetchone()
     return dict(row) if row else None
 

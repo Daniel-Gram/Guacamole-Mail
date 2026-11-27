@@ -135,6 +135,7 @@ class MailWorker(QThread):
                     if send_email(
                         mail["recipient"], mail["subject"], mail["body"],
                         mail.get("cc", ""), mail.get("bcc", ""),
+                        mail.get("message_id") or "",
                     ):
                         mark_sent_mails(mail["id"])
                 self.publish_saved_emails()

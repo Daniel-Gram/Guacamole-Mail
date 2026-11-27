@@ -66,7 +66,10 @@ class ComposeDialog(QDialog):
         cursor = self.body_field.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.Start)
         self.body_field.setTextCursor(cursor)
-        self.body_field.setFocus()
+        if to.strip():
+            self.body_field.setFocus()
+        else:
+            self.to_field.setFocus()
 
     def _current_headers(self):
         return (

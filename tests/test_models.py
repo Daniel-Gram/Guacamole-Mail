@@ -110,6 +110,38 @@ def test_reply_all_deduplicates_and_excludes_self_and_primary_recipient():
     assert draft["cc"] == "Carol <carol@test.com>, Dave <dave@test.com>"
 
 
+def test_forward_draft_clears_recipients_and_threading_and_formats_header_block():
+    email = make_email(
+        1,
+        sender="Alice <alice@test.com>",
+        recipient="Bob <bob@test.com>",
+        cc="Carol <carol@test.com>",
+        subject="Project update",
+        date="2026-11-11 19:18:00",
+        body="See attached details.",
+        message_id="<orig-123@test.com>",
+    )
+    draft = email.forward_draft()
+    assert draft["to"] == ""
+    assert draft["cc"] == ""
+    assert draft["in_reply_to"] == ""
+    assert draft["subject"] == "Fwd: Project update"
+    assert draft["body"] == (
+        "\n\n---------- Forwarded message ---------\n"
+        "From: Alice <alice@test.com>\n"
+        "Date: Wed, Nov 11, 2026 at 19:18\n"
+        "Subject: Project update\n"
+        "To: Bob <bob@test.com>\n"
+        "Cc: Carol <carol@test.com>\n\n"
+        "See attached details."
+    )
+
+    already_fwd = make_email(2, subject="Fw: Already forwarded", cc="")
+    fwd2 = already_fwd.forward_draft()
+    assert fwd2["subject"] == "Fw: Already forwarded"
+    assert "Cc:" not in fwd2["body"]
+
+
 # --- Mailbox -----------------------------------------------------------------
 def test_mailbox_filters_by_folder_and_query():
     box = Mailbox()

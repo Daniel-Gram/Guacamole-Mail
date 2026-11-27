@@ -49,6 +49,7 @@ class MainWindow(QMainWindow):
     selection_changed = Signal()
     compose_requested = Signal()
     reply_requested = Signal(bool)
+    forward_requested = Signal()
     refresh_requested = Signal()
     logout_requested = Signal()
     close_requested = Signal()
@@ -199,12 +200,18 @@ class MainWindow(QMainWindow):
         self.reply_all_button.setToolTip("Reply all (Ctrl+Alt+R)")
         self.reply_all_button.setCursor(Qt.CursorShape.PointingHandCursor)
 
+        self.forward_button = QPushButton("Forward")
+        self.forward_button.setIcon(theme.icon("forward", theme.TEXT))
+        self.forward_button.setToolTip("Forward (Ctrl+Shift+F)")
+        self.forward_button.setCursor(Qt.CursorShape.PointingHandCursor)
+
         subject_row = QHBoxLayout()
         subject_row.setContentsMargins(0, 0, 0, 0)
         subject_row.setSpacing(8)
         subject_row.addWidget(self.mail_subject, 1)
         subject_row.addWidget(self.reply_button, 0, Qt.AlignmentFlag.AlignTop)
         subject_row.addWidget(self.reply_all_button, 0, Qt.AlignmentFlag.AlignTop)
+        subject_row.addWidget(self.forward_button, 0, Qt.AlignmentFlag.AlignTop)
 
         self.mail_meta = QLabel()
         self.mail_meta.setObjectName("mailMeta")
@@ -272,6 +279,9 @@ class MainWindow(QMainWindow):
         self.reply_all_action = QAction(theme.icon("reply_all"), "Reply all", self)
         self.reply_all_action.setShortcut(QKeySequence("Ctrl+Alt+R"))
         self.reply_all_action.setEnabled(False)
+        self.forward_action = QAction(theme.icon("forward"), "Forward", self)
+        self.forward_action.setShortcut(QKeySequence("Ctrl+Shift+F"))
+        self.forward_action.setEnabled(False)
         self.refresh_action = QAction(theme.icon("refresh"), "Check for new mail", self)
         self.refresh_action.setShortcuts([QKeySequence("F5"), QKeySequence("Ctrl+R")])
         self.ui.actionLogout.setText("Log out")
@@ -290,6 +300,7 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.compose_action)
         file_menu.addAction(self.reply_action)
         file_menu.addAction(self.reply_all_action)
+        file_menu.addAction(self.forward_action)
         file_menu.addAction(self.refresh_action)
         file_menu.addSeparator()
         file_menu.addAction(self.animation_action)
@@ -316,8 +327,10 @@ class MainWindow(QMainWindow):
         self.compose_action.triggered.connect(self.compose_requested)
         self.reply_button.clicked.connect(lambda: self.reply_requested.emit(False))
         self.reply_all_button.clicked.connect(lambda: self.reply_requested.emit(True))
+        self.forward_button.clicked.connect(self.forward_requested)
         self.reply_action.triggered.connect(lambda: self.reply_requested.emit(False))
         self.reply_all_action.triggered.connect(lambda: self.reply_requested.emit(True))
+        self.forward_action.triggered.connect(self.forward_requested)
         self.refresh_action.triggered.connect(self.refresh_requested)
         self.ui.actionLogout.triggered.connect(self.logout_requested)
         self.logout_button.clicked.connect(self.logout_requested)
@@ -394,6 +407,7 @@ class MainWindow(QMainWindow):
         self.mail_header.hide()
         self.reply_action.setEnabled(False)
         self.reply_all_action.setEnabled(False)
+        self.forward_action.setEnabled(False)
         self.mail_view.setHtml(empty_state_html(title, subtitle), QUrl("about:blank"))
 
     def show_email(self, email):
@@ -423,6 +437,8 @@ class MainWindow(QMainWindow):
         self.reply_all_button.setVisible(has_extra_recipients)
         self.reply_all_button.setEnabled(has_target and has_extra_recipients)
         self.reply_all_action.setEnabled(has_target and has_extra_recipients)
+        self.forward_button.setEnabled(True)
+        self.forward_action.setEnabled(True)
         self.mail_header.show()
 
         if email.body_html and not too_big:
@@ -478,6 +494,7 @@ class MainWindow(QMainWindow):
             ("Ctrl+N", "New message"),
             ("Ctrl+Shift+R", "Reply"),
             ("Ctrl+Alt+R", "Reply all"),
+            ("Ctrl+Shift+F", "Forward"),
             ("Ctrl+Enter", "Send (in the message window)"),
             ("F5 / Ctrl+R", "Check for new mail"),
             ("Ctrl+F", "Search"),

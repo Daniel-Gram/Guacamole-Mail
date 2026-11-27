@@ -28,6 +28,7 @@ class MainController(QObject):
         self.view.selection_changed.connect(self.show_selected_email)
         self.view.compose_requested.connect(self.open_compose)
         self.view.reply_requested.connect(self.open_reply)
+        self.view.forward_requested.connect(self.open_forward)
         self.view.refresh_requested.connect(self.refresh_now)
         self.view.logout_requested.connect(self.logout)
         self.view.close_requested.connect(self.request_close)
@@ -121,25 +122,38 @@ class MainController(QObject):
             self.compose.closed.connect(self.on_compose_closed)
         self.compose.show()
 
-    def open_reply(self, reply_all=False):
+    def _selected_email(self):
         visible = self.mailbox.visible()
         row = self.view.selected_row()
         if row is None or not 0 <= row < len(visible):
-            return
-        email = visible[row]
+            return None
+        return visible[row]
 
+    def _open_prefilled_compose(self, draft, prefix, subject):
         if self.compose is not None:
             if not self.compose.confirm_discard():
                 return
             self.compose.close()
 
-        draft = email.reply_draft(reply_all=reply_all, current_user=account.current_user() or "")
-        prefix = "Reply all" if reply_all else "Reply"
-        draft["title"] = f"{prefix}: {email.subject}" if email.subject else prefix
+        draft["title"] = f"{prefix}: {subject}" if subject else prefix
         self.compose = ComposeController(self.view, reply_to=draft)
         self.compose.queued.connect(self.on_mail_queued)
         self.compose.closed.connect(self.on_compose_closed)
         self.compose.show()
+
+    def open_reply(self, reply_all=False):
+        email = self._selected_email()
+        if email is None:
+            return
+        draft = email.reply_draft(reply_all=reply_all, current_user=account.current_user() or "")
+        prefix = "Reply all" if reply_all else "Reply"
+        self._open_prefilled_compose(draft, prefix, email.subject)
+
+    def open_forward(self):
+        email = self._selected_email()
+        if email is None:
+            return
+        self._open_prefilled_compose(email.forward_draft(), "Forward", email.subject)
 
     def on_compose_closed(self):
         if self.compose is not None:

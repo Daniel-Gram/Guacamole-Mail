@@ -108,7 +108,7 @@ class Email:
         else:
             reply_subject = f"Re: {subj}"
 
-        plain = self.body or re.sub(r"<[^>]+>", "", self.body_html).strip()
+        plain = self._plain_body()
         when = _format_quote_date(self.date)
         who = self.sender or to
         attribution = f"On {when}, {who} wrote:" if when else f"{who} wrote:"
@@ -121,4 +121,47 @@ class Email:
             "subject": reply_subject,
             "body": body,
             "in_reply_to": self.message_id.strip("<>"),
+        }
+
+    def _plain_body(self) -> str:
+        return self.body or re.sub(r"<[^>]+>", "", self.body_html).strip()
+
+    def forward_draft(self) -> dict[str, str]:
+        """Builds pre-filled fields (to, cc, subject, body, in_reply_to) for forwarding."""
+        subj = self.subject.strip()
+        if not subj:
+            fwd_subject = ""
+        elif re.match(r"^(fwd|fw)(\[\d+\])?:", subj, re.IGNORECASE):
+            fwd_subject = subj
+        else:
+            fwd_subject = f"Fwd: {subj}"
+
+        headers = []
+        if self.sender:
+            headers.append(f"From: {self.sender}")
+        when = _format_quote_date(self.date)
+        if when:
+            headers.append(f"Date: {when}")
+        if self.subject:
+            headers.append(f"Subject: {self.subject}")
+        if self.recipient:
+            headers.append(f"To: {self.recipient}")
+        if self.cc:
+            headers.append(f"Cc: {self.cc}")
+
+        plain = self._plain_body()
+        header_block = "\n".join(headers)
+        sections = ["---------- Forwarded message ---------"]
+        if header_block:
+            sections.append(header_block)
+        if plain:
+            sections.append(f"\n{plain}")
+        fwd_body = "\n\n" + "\n".join(sections)
+
+        return {
+            "to": "",
+            "cc": "",
+            "subject": fwd_subject,
+            "body": fwd_body,
+            "in_reply_to": "",
         }

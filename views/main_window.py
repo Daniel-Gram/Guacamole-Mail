@@ -77,7 +77,8 @@ class MainWindow(QMainWindow):
         self._close_allowed = False
 
         self.setWindowTitle(APP_NAME)
-        self.setMinimumSize(900, 560)
+        # Tall enough for the sidebar with My Folders expanded (at least two folders visible)
+        self.setMinimumSize(900, 620)
         self.resize(1200, 760)
 
         self.setup_sidebar()
@@ -181,7 +182,13 @@ class MainWindow(QMainWindow):
         self.custom_folders_layout.setSpacing(2)
         self.custom_folders_layout.addStretch()
         self.custom_folders_area.setWidget(custom_container)
+        self.custom_folders_area.setMinimumHeight(68)  # Two folder rows; more scroll
         layout.addWidget(self.custom_folders_area, 1)
+        # Takes the spare height while My Folders is collapsed. Without it the hidden folder list
+        # leaves nothing that can grow, so Qt spreads the space over the logo, buttons and gaps,
+        # and expanding the list again squeezes everything back together.
+        layout.addStretch(0)
+        self._collapsed_spacer_index = layout.count() - 1
 
         # Account and log out at the bottom
         line = QFrame()
@@ -449,6 +456,7 @@ class MainWindow(QMainWindow):
         icon_name = "chevron_down" if self._my_folders_expanded else "chevron_right"
         self.my_folders_toggle.setIcon(theme.icon(icon_name, theme.SIDEBAR_MUTED))
         self.custom_folders_area.setVisible(self._my_folders_expanded)
+        self.ui.verticalLayout.setStretch(self._collapsed_spacer_index, 0 if self._my_folders_expanded else 1)
 
     def set_custom_folders(self, folders, current_folder="Inbox"):
         """Rebuilds the user-created folders under the My Folders root folder."""

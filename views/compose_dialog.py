@@ -6,7 +6,7 @@ from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
     QAbstractItemView, QDialog, QFileDialog, QHBoxLayout, QListWidget, QListWidgetItem, QMessageBox,
-    QPushButton, QVBoxLayout,
+    QPushButton, QVBoxLayout, QWidget,
 )
 
 from views import theme
@@ -64,11 +64,27 @@ class ComposeDialog(QDialog):
         self.ui.gridLayout.addWidget(self.save_draft_button, 3, 1, 1, 1, Qt.AlignmentFlag.AlignBottom)
 
         self.setup_attachments()
+        self.setup_tab_order()
 
         self._prefilled = False
         self._initial_headers = ("", "", "", "")
         self._initial_body = ""
         self._initial_attachments = 0
+
+    def setup_tab_order(self):
+        """
+        Tab follows the window top to bottom. Without this Qt uses the order the widgets were
+        created in the .ui file, which jumps To -> Bcc -> Subject -> Cc.
+        """
+        # Tab leaves the message instead of typing a tab character (plain-text mail rarely needs one)
+        self.body_field.setTabChangesFocus(True)
+        order = [
+            self.to_field, self.cc_field, self.bcc_field, self.subject_field, self.body_field,
+            self.attachment_list, self.attach_button, self.remove_attachment_button,
+            self.save_draft_button, self.send_button,
+        ]
+        for first, second in zip(order, order[1:]):
+            QWidget.setTabOrder(first, second)
 
     # --- Attachments -------------------------------------------------------
     def setup_attachments(self):

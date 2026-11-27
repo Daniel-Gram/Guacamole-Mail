@@ -13,7 +13,7 @@ from PySide6.QtGui import QAction, QColor, QContextMenuEvent, QCursor, QDesktopS
 from PySide6.QtWidgets import (
     QAbstractItemView, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
     QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QStackedWidget, QVBoxLayout, QWidget,
 )
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -21,6 +21,7 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from views import APP_NAME, APP_VERSION, theme
 from views.formatting import friendly_date, full_date, human_size, set_property
 from views.mail_html import empty_state_html, inline_images, plain_text_html, too_big_for_html, wrap_mail_html
+from views.contacts_page import ContactsPage
 from views.send_animation import SendAnimation
 from views.ui_mainwindow import Ui_MainWindow
 
@@ -48,6 +49,8 @@ class MailPage(QWebEnginePage):
 class MainWindow(QMainWindow):
     folder_selected = Signal(str)
     create_folder_requested = Signal()
+    contacts_requested = Signal()      # The Contacts entry in the sidebar
+    new_contact_requested = Signal()   # Its "+" button
     rename_folder_requested = Signal(str)
     delete_folder_requested = Signal(str)
     search_changed = Signal(str)
@@ -190,6 +193,28 @@ class MainWindow(QMainWindow):
         layout.addStretch(0)
         self._collapsed_spacer_index = layout.count() - 1
 
+        # Contacts: opens the contacts page in the main area
+        contacts_row = QHBoxLayout()
+        contacts_row.setContentsMargins(0, 0, 0, 0)
+        contacts_row.setSpacing(2)
+        self.contacts_button = QPushButton("Contacts")
+        self.contacts_button.setCheckable(True)
+        self.contacts_button.setIcon(theme.icon("contacts", theme.SIDEBAR_TEXT))
+        self.contacts_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.contacts_button.setToolTip("Your contacts")
+        set_property(self.contacts_button, "nav")
+        self.folder_group.addButton(self.contacts_button)  # Selecting it unchecks the folders
+        self.new_contact_button = QPushButton()
+        self.new_contact_button.setIcon(theme.icon("plus", theme.SIDEBAR_MUTED))
+        self.new_contact_button.setToolTip("New contact")
+        self.new_contact_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        set_property(self.new_contact_button, "navIcon")
+        contacts_row.addWidget(self.contacts_button, 1)
+        contacts_row.addWidget(self.new_contact_button)
+        layout.addSpacing(4)
+        layout.addLayout(contacts_row)
+        layout.addSpacing(6)
+
         # Account and log out at the bottom
         line = QFrame()
         line.setFixedHeight(1)
@@ -329,7 +354,12 @@ class MainWindow(QMainWindow):
         splitter.setStretchFactor(0, 2)
         splitter.setStretchFactor(1, 3)
         splitter.setSizes([420, 620])
-        grid.addWidget(splitter, 0, 0)
+        # Page 0: mail (list + reading pane), page 1: contacts
+        self.contacts_page = ContactsPage()
+        self.pages = QStackedWidget()
+        self.pages.addWidget(splitter)
+        self.pages.addWidget(self.contacts_page)
+        grid.addWidget(self.pages, 0, 0)
 
     def configure_table(self):
         table = self.ui.tableWidget
@@ -440,6 +470,8 @@ class MainWindow(QMainWindow):
         self.ui.tableWidget.itemSelectionChanged.connect(self.selection_changed)
         self.empty_trash_button.clicked.connect(self.empty_trash_requested)
         self.edit_draft_button.clicked.connect(self.edit_draft_requested)
+        self.contacts_button.clicked.connect(self.contacts_requested)
+        self.new_contact_button.clicked.connect(self.new_contact_requested)
         self.ui.tableWidget.doubleClicked.connect(lambda index: self.row_activated.emit(index.row()))
 
     # --- Folders ("My Folders") ------------------------------------------
@@ -555,11 +587,23 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, title, message)
 
     # --- Mail list ---------------------------------------------------------
+    # --- Pages -------------------------------------------------------------
+    def show_mail_page(self):
+        self.pages.setCurrentIndex(0)
+
+    def show_contacts_page(self):
+        self.contacts_button.setChecked(True)
+        self.pages.setCurrentIndex(1)
+
+    def contacts_page_shown(self):
+        return self.pages.currentIndex() == 1
+
     def show_emails(self, emails, folder, selected_id=None):
         """Rebuilds the list. Re-selects selected_id if it is still in the list."""
         table = self.ui.tableWidget
         btn = self._button_for_folder(folder)
-        if btn is not None:
+        # The background sync also calls this; don't steal the highlight from Contacts
+        if btn is not None and not self.contacts_page_shown():
             if folder in self.custom_folder_buttons:
                 self._set_my_folders_expanded(True)
             btn.setChecked(True)
@@ -627,10 +671,11 @@ class MainWindow(QMainWindow):
         if index.isValid():
             self.mail_menu_requested.emit(index.row(), table.viewport().mapToGlobal(pos))
 
-    def show_mail_menu(self, global_pos, email, target_folders, can_delete=False):
+    def show_mail_menu(self, global_pos, email, target_folders, can_delete=False, contact_item=None):
         """
         Shows the right-click menu for one mail and returns what the user picked:
-        ("read", bool), ("move", folder), ("copy", folder), ("delete", None) or None.
+        ("read", bool), ("move", folder), ("copy", folder), ("delete", None), ("contact", None) or None.
+        contact_item: ("add", name) or ("edit", name) for the sender/recipient, or None.
         """
         menu = QMenu(self)
         if not email.is_outgoing:
@@ -662,6 +707,12 @@ class MainWindow(QMainWindow):
                 for folder in custom_targets:
                     my_folders_menu.addAction(theme.icon("folder"), folder).setData((kind, folder))
             submenu.setEnabled(bool(target_folders))
+
+        if contact_item is not None:
+            kind, who = contact_item
+            menu.addSeparator()
+            text = f"Add “{who}” to contacts…" if kind == "add" else f"Edit contact “{who}”…"
+            menu.addAction(theme.icon("contacts"), text).setData(("contact", None))
 
         chosen = menu.exec(global_pos)
         menu.deleteLater()
@@ -828,7 +879,8 @@ class MainWindow(QMainWindow):
     def confirm_logout(self):
         return QMessageBox.question(
             self, "Log out",
-            "Log out? Your saved login and the mail stored on this computer will be removed.",
+            "Log out? Your saved login and the mail, folders and contacts stored on this computer "
+            "will be removed.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         ) == QMessageBox.StandardButton.Yes

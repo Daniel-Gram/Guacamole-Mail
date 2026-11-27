@@ -5,7 +5,8 @@ import os
 from PySide6.QtCore import QObject, Signal
 
 from mailFunctions.outbox import queue_mail, save_draft
-from SQL.database import delete_email
+from models.contacts import Contact, rank
+from SQL.database import delete_email, get_contacts
 from views.compose_dialog import ComposeDialog
 
 
@@ -51,10 +52,26 @@ class ComposeController(QObject):
             # Forwarding brings the original's files along
             self.view.add_attachment_data(reply_to.get("attachments") or [])
             self.view.prefill_done()
+        self.view.set_contact_search(self.search_contacts)
         self.view.send_requested.connect(self.send)
         self.view.save_draft_requested.connect(self.save_draft)
         self.view.close_requested.connect(self.request_close)
         self.view.finished.connect(self._on_finished)
+
+    @staticmethod
+    def search_contacts(query, exclude=()):
+        """Suggestions for the address fields: [(label, "Name <email>")], best match first."""
+        try:
+            contacts = [Contact.from_row(row) for row in get_contacts()]
+        except Exception:
+            return []  # The dropdown is a convenience; typing addresses still works
+        results = []
+        for contact, on_phone in rank(contacts, query, exclude):
+            label = f"{contact.name}  <{contact.email}>" if contact.name else contact.email
+            if on_phone:
+                label += f"   ·  {contact.phone}"
+            results.append((label, contact.address))
+        return results
 
     def show(self):
         self.view.show()

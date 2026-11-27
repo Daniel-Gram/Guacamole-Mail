@@ -100,6 +100,18 @@ def init_db():
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        # Address book (local only). Each email at most once; contacts without email are allowed.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS contacts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL DEFAULT '',
+                email TEXT NOT NULL DEFAULT '',
+                phone TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS contacts_email ON contacts (lower(email)) WHERE email != ''")
         conn.commit()
     # Only the file owner may read the database, since it contains the password.
     os.chmod(DB_PATH, 0o600)
@@ -436,6 +448,72 @@ def clear_emails():
         conn.execute("DELETE FROM attachments")
         conn.execute("DELETE FROM pending_actions")
         conn.execute("DELETE FROM folders")
+        conn.commit()
+
+
+# --- Contacts -------------------------------------------------------------------
+DUPLICATE_CONTACT = "A contact with this email already exists."
+
+
+def get_contacts() -> List[Dict[str, Any]]:
+    """All contacts, sorted by name (then email), ignoring case."""
+    init_db()
+    with get_db() as conn:
+        rows = conn.execute("""
+            SELECT * FROM contacts
+            ORDER BY CASE WHEN name = '' THEN email ELSE name END COLLATE NOCASE, email COLLATE NOCASE
+        """)
+        return [dict(row) for row in rows]
+
+
+def get_contact(ID) -> Dict[str, Any] | None:
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM contacts WHERE id = ?", (ID,)).fetchone()
+        return dict(row) if row else None
+
+
+def find_contact_by_email(email: str) -> Dict[str, Any] | None:
+    email = (email or "").strip()
+    if not email:
+        return None
+    init_db()
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM contacts WHERE lower(email) = lower(?)", (email,)).fetchone()
+        return dict(row) if row else None
+
+
+def create_contact(name: str, email: str = "", phone: str = "", notes: str = "") -> int:
+    """Adds a contact and returns its id. Raises ValueError if the email is already in use."""
+    init_db()
+    try:
+        with get_db() as conn:
+            cur = conn.execute("INSERT INTO contacts (name, email, phone, notes) VALUES (?, ?, ?, ?)",
+                               (name.strip(), email.strip(), phone.strip(), notes.strip()))
+            conn.commit()
+            return cur.lastrowid
+    except sqlite3.IntegrityError:
+        raise ValueError(DUPLICATE_CONTACT) from None
+
+
+def update_contact(ID, name: str, email: str = "", phone: str = "", notes: str = ""):
+    try:
+        with get_db() as conn:
+            conn.execute("UPDATE contacts SET name = ?, email = ?, phone = ?, notes = ? WHERE id = ?",
+                         (name.strip(), email.strip(), phone.strip(), notes.strip(), ID))
+            conn.commit()
+    except sqlite3.IntegrityError:
+        raise ValueError(DUPLICATE_CONTACT) from None
+
+
+def delete_contact(ID):
+    with get_db() as conn:
+        conn.execute("DELETE FROM contacts WHERE id = ?", (ID,))
+        conn.commit()
+
+
+def clear_contacts():
+    with get_db() as conn:
+        conn.execute("DELETE FROM contacts")
         conn.commit()
 
 

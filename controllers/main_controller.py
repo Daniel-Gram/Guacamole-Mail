@@ -3,17 +3,20 @@
 import os
 import tempfile
 from datetime import datetime
+from email.utils import getaddresses
 
 from PySide6.QtCore import QObject, QTimer
 from PySide6.QtWidgets import QApplication
 
 from controllers.compose_controller import ComposeController
+from controllers.contacts_controller import ContactsController
 from controllers.login_controller import LoginController
 from models import account
 from models.email import Email
 from models.mailbox import FOLDERS, ROOT_FOLDER, Mailbox
 from models.sync_worker import MailWorker
 from models.attachment import safe_filename
+from SQL.database import find_contact_by_email
 from SQL.database import (
     copy_email, create_folder, delete_email, delete_folder, empty_trash, get_attachment_data,
     get_attachments, get_attachments_with_data, get_folders, get_saved_emails, mark_read, move_email,
@@ -50,6 +53,12 @@ class MainController(QObject):
         self.view.refresh_requested.connect(self.refresh_now)
         self.view.logout_requested.connect(self.logout)
         self.view.close_requested.connect(self.request_close)
+
+        self.contacts = ContactsController(self.view.contacts_page, self.view)
+        self.contacts.compose_to.connect(self.compose_to)
+        self.contacts.status.connect(lambda text: self.view.show_status(text, 5000))
+        self.view.contacts_requested.connect(self.open_contacts)
+        self.view.new_contact_requested.connect(lambda: self.contacts.add_contact())
 
         self.view.set_account(account.current_user())
         self.reload_folders()
@@ -171,7 +180,29 @@ class MainController(QObject):
 
     def open_folder(self, folder):
         self.mailbox.open_folder(folder)
+        self.view.show_mail_page()
         self.refresh_list()
+
+    # --- Contacts ----------------------------------------------------------
+    def open_contacts(self):
+        self.contacts.reload()
+        self.view.show_contacts_page()
+
+    def compose_to(self, address):
+        """New mail to a contact (asks about an open message first)."""
+        self._open_prefilled_compose({"to": address}, "New message", "")
+
+    def _mail_contact(self, email):
+        """The first address of the other party: (name, address, existing contact row or None)."""
+        pairs = [(name, addr) for name, addr in getaddresses([email.correspondent]) if addr]
+        if not pairs:
+            return None
+        name, addr = pairs[0]
+        try:
+            existing = find_contact_by_email(addr)
+        except Exception:
+            existing = None
+        return name, addr, existing
 
     def search(self, text):
         self.mailbox.query = text
@@ -251,8 +282,13 @@ class MainController(QObject):
         if not 0 <= row < len(visible):
             return
         email = visible[row]
+        who = self._mail_contact(email)
+        contact_item = None
+        if who is not None:
+            name, addr, existing = who
+            contact_item = ("edit", existing["name"] or addr) if existing else ("add", name or addr)
         choice = self.view.show_mail_menu(global_pos, email, self.mailbox.target_folders(email),
-                                          self.mailbox.can_delete_permanently(email))
+                                          self.mailbox.can_delete_permanently(email), contact_item)
         if choice is None:
             return
         kind, value = choice
@@ -264,6 +300,12 @@ class MainController(QObject):
             self.copy(email, value)
         elif kind == "delete":
             self.delete(email)
+        elif kind == "contact" and who is not None:
+            name, addr, existing = who
+            if existing:
+                self.contacts.edit_contact(existing["id"])
+            else:
+                self.contacts.add_contact(name=name, email=addr)
 
     def trash_selected(self):
         visible = self.mailbox.visible()
@@ -434,6 +476,7 @@ class MainController(QObject):
 
         account.sign_out()
         self.mailbox.clear()
+        self.contacts.clear()
         self.view.set_custom_folders([], "Inbox")
         self.view.clear_search()
         self.open_folder("Inbox")

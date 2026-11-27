@@ -2,15 +2,86 @@
 
 import os
 
-from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
+from PySide6.QtCore import QEvent, QModelIndex, QObject, Qt, Signal
+from PySide6.QtGui import QKeySequence, QShortcut, QStandardItem, QStandardItemModel, QTextCursor
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QFileDialog, QHBoxLayout, QListWidget, QListWidgetItem, QMessageBox,
+    QAbstractItemView, QCompleter, QDialog, QFileDialog, QHBoxLayout, QListWidget, QListWidgetItem, QMessageBox,
     QPushButton, QVBoxLayout, QWidget,
 )
 
+from models.contacts import current_token, other_addresses, replace_current_token
 from views import theme
 from views.formatting import human_size, set_property
+
+
+class RecipientCompleter(QObject):
+    """
+    Contact dropdown for an address field (To/Cc/Bcc). It suggests contacts for the address being
+    typed (after the last comma) and, when one is picked, puts "Name <email>, " in its place.
+    search(query, exclude) -> [(label, address)] comes from the controller, best match first.
+    """
+
+    def __init__(self, field, search, parent=None):
+        super().__init__(parent)
+        self.field = field
+        self.search = search
+        self.model = QStandardItemModel(self)
+        self.completer = QCompleter(self.model, self)
+        self.completer.setWidget(field)
+        self.completer.setCompletionMode(QCompleter.CompletionMode.UnfilteredPopupCompletion)
+        self.completer.setMaxVisibleItems(8)
+        self.completer.activated[QModelIndex].connect(self._insert)
+        popup = self.completer.popup()
+        # Styled here so it never takes the system's (possibly dark) colours
+        popup.setStyleSheet(
+            f"QListView {{ background: {theme.SURFACE}; color: {theme.TEXT}; border: 1px solid {theme.BORDER};"
+            f" border-radius: 8px; padding: 4px; outline: none; }}"
+            f"QListView::item {{ padding: 6px 8px; border-radius: 6px; color: {theme.TEXT}; }}"
+            f"QListView::item:selected {{ background: {theme.FLESH}; color: {theme.TEXT}; }}"
+        )
+        field.textEdited.connect(self._update)
+        field.installEventFilter(self)
+
+    def _update(self, _text=None, show_all=False):
+        text, cursor = self.field.text(), self.field.cursorPosition()
+        token = current_token(text, cursor)
+        if not token and not show_all:
+            self.completer.popup().hide()
+            return
+        results = self.search(token, other_addresses(text, cursor))
+        self.model.clear()
+        for label, address in results:
+            item = QStandardItem(theme.icon("contacts", theme.TEXT_MUTED), label)
+            item.setData(address, Qt.ItemDataRole.UserRole)
+            item.setToolTip(address)
+            self.model.appendRow(item)
+        if not results:
+            self.completer.popup().hide()
+            return
+        self.completer.complete()
+        popup = self.completer.popup()
+        popup.setMinimumWidth(self.field.width())
+        # Qt sizes the popup before the row padding above applies; fit it so short lists don't scroll
+        rows = min(len(results), self.completer.maxVisibleItems())
+        margins = popup.contentsMargins()
+        popup.setFixedHeight(rows * popup.sizeHintForRow(0) + margins.top() + margins.bottom() + 10)
+        popup.setCurrentIndex(self.model.index(0, 0))  # Enter picks the best match
+
+    def _insert(self, index):
+        address = index.data(Qt.ItemDataRole.UserRole)
+        if not address:
+            return
+        text, cursor = replace_current_token(self.field.text(), self.field.cursorPosition(), address)
+        self.field.setText(text)
+        self.field.setCursorPosition(cursor)
+
+    def eventFilter(self, obj, event):
+        # Down arrow when nothing is typed yet lists all contacts
+        if (obj is self.field and event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Down
+                and not self.completer.popup().isVisible()):
+            self._update(show_all=True)
+            return True
+        return super().eventFilter(obj, event)
 from views.ui_sendWindow import Ui_Dialog
 
 
@@ -85,6 +156,11 @@ class ComposeDialog(QDialog):
         ]
         for first, second in zip(order, order[1:]):
             QWidget.setTabOrder(first, second)
+
+    def set_contact_search(self, search):
+        """Turns on the contact dropdown for To, Cc and Bcc (search is supplied by the controller)."""
+        self.completers = [RecipientCompleter(field, search, self)
+                           for field in (self.to_field, self.cc_field, self.bcc_field)]
 
     # --- Attachments -------------------------------------------------------
     def setup_attachments(self):

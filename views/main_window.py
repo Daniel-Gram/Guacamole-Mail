@@ -11,8 +11,9 @@ from email.utils import getaddresses
 from PySide6.QtCore import QEvent, QPoint, QSettings, QStandardPaths, Qt, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QContextMenuEvent, QCursor, QDesktopServices, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
+    QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QTableWidgetItem,
+    QVBoxLayout, QWidget,
 )
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -46,6 +47,9 @@ class MailPage(QWebEnginePage):
 
 class MainWindow(QMainWindow):
     folder_selected = Signal(str)
+    create_folder_requested = Signal()
+    rename_folder_requested = Signal(str)
+    delete_folder_requested = Signal(str)
     search_changed = Signal(str)
     selection_changed = Signal()
     mail_menu_requested = Signal(int, QPoint)  # Row and global position of a right-click
@@ -64,6 +68,8 @@ class MainWindow(QMainWindow):
         self.ui = Ui_MainWindow()
         self.ui.setupUi(self)
         self.folder_labels = folder_labels
+        self.custom_folder_buttons = {}
+        self._my_folders_expanded = True
         self.send_animation = None
         self.settings = QSettings("Guacamole", "Mail")
         self._close_allowed = False
@@ -135,7 +141,43 @@ class MainWindow(QMainWindow):
             set_property(button, "nav")
             self.folder_group.addButton(button)
             layout.addWidget(button)
-        layout.addStretch()
+
+        # User-created folders live under the "My Folders" root folder
+        layout.addSpacing(10)
+        my_folders_row = QHBoxLayout()
+        my_folders_row.setContentsMargins(0, 0, 0, 0)
+        my_folders_row.setSpacing(2)
+        self.my_folders_toggle = QPushButton("My Folders")
+        self.my_folders_toggle.setIcon(theme.icon("chevron_down", theme.SIDEBAR_MUTED))
+        self.my_folders_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.my_folders_toggle.setToolTip("Show or hide My Folders")
+        set_property(self.my_folders_toggle, "navRoot")
+        self.my_folders_toggle.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.my_folders_toggle.customContextMenuRequested.connect(self._on_my_folders_menu)
+        self.my_folders_toggle.clicked.connect(self._toggle_my_folders)
+
+        self.new_folder_button = QPushButton()
+        self.new_folder_button.setIcon(theme.icon("plus", theme.SIDEBAR_MUTED))
+        self.new_folder_button.setToolTip("Create new folder in My Folders")
+        self.new_folder_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        set_property(self.new_folder_button, "navIcon")
+
+        my_folders_row.addWidget(self.my_folders_toggle, 1)
+        my_folders_row.addWidget(self.new_folder_button)
+        layout.addLayout(my_folders_row)
+
+        self.custom_folders_area = QScrollArea()
+        self.custom_folders_area.setObjectName("folderScroll")
+        self.custom_folders_area.setWidgetResizable(True)
+        self.custom_folders_area.setFrameShape(QFrame.Shape.NoFrame)
+        self.custom_folders_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        custom_container = QWidget()
+        self.custom_folders_layout = QVBoxLayout(custom_container)
+        self.custom_folders_layout.setContentsMargins(0, 0, 0, 0)
+        self.custom_folders_layout.setSpacing(2)
+        self.custom_folders_layout.addStretch()
+        self.custom_folders_area.setWidget(custom_container)
+        layout.addWidget(self.custom_folders_area, 1)
 
         # Account and log out at the bottom
         line = QFrame()
@@ -319,6 +361,8 @@ class MainWindow(QMainWindow):
         self.forward_action.setEnabled(False)
         self.refresh_action = QAction(theme.icon("refresh"), "Check for new mail", self)
         self.refresh_action.setShortcuts([QKeySequence("F5"), QKeySequence("Ctrl+R")])
+        self.new_folder_action = QAction(theme.icon("folder_plus"), "New folder…", self)
+        self.new_folder_action.setShortcut(QKeySequence("Ctrl+Shift+N"))
         self.ui.actionLogout.setText("Log out")
         self.ui.actionLogout.setIcon(theme.icon("logout"))
         exit_action = QAction("Quit", self)
@@ -337,6 +381,7 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.reply_all_action)
         file_menu.addAction(self.forward_action)
         file_menu.addAction(self.refresh_action)
+        file_menu.addAction(self.new_folder_action)
         file_menu.addSeparator()
         file_menu.addAction(self.animation_action)
         file_menu.addSeparator()
@@ -367,17 +412,134 @@ class MainWindow(QMainWindow):
         self.reply_all_action.triggered.connect(lambda: self.reply_requested.emit(True))
         self.forward_action.triggered.connect(self.forward_requested)
         self.refresh_action.triggered.connect(self.refresh_requested)
+        self.new_folder_button.clicked.connect(self.create_folder_requested)
+        self.new_folder_action.triggered.connect(self.create_folder_requested)
         self.ui.actionLogout.triggered.connect(self.logout_requested)
         self.logout_button.clicked.connect(self.logout_requested)
         self.ui.searchBar.textChanged.connect(self.search_changed)
         self.ui.tableWidget.itemSelectionChanged.connect(self.selection_changed)
         self.empty_trash_button.clicked.connect(self.empty_trash_requested)
 
+    # --- Folders ("My Folders") ------------------------------------------
+    def _button_for_folder(self, folder):
+        if folder in self.folder_buttons:
+            return self.folder_buttons[folder][0]
+        return self.custom_folder_buttons.get(folder)
+
+    def _toggle_my_folders(self):
+        self._set_my_folders_expanded(not self._my_folders_expanded)
+
+    def _set_my_folders_expanded(self, expanded):
+        self._my_folders_expanded = bool(expanded)
+        icon_name = "chevron_down" if self._my_folders_expanded else "chevron_right"
+        self.my_folders_toggle.setIcon(theme.icon(icon_name, theme.SIDEBAR_MUTED))
+        self.custom_folders_area.setVisible(self._my_folders_expanded)
+
+    def set_custom_folders(self, folders, current_folder="Inbox"):
+        """Rebuilds the user-created folders under the My Folders root folder."""
+        for button in self.custom_folder_buttons.values():
+            self.folder_group.removeButton(button)
+        self.custom_folder_buttons.clear()
+        while self.custom_folders_layout.count() > 1:  # Keep the trailing stretch
+            item = self.custom_folders_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+        for folder in folders:
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setSpacing(2)
+
+            btn = QPushButton(folder)
+            btn.setCheckable(True)
+            btn.setIcon(theme.icon("folder", theme.SIDEBAR_TEXT))
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(folder)
+            set_property(btn, "navSub")
+            self.folder_group.addButton(btn)
+            btn.clicked.connect(lambda _checked=False, f=folder: self.folder_selected.emit(f))
+            btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            btn.customContextMenuRequested.connect(
+                lambda pos, f=folder, b=btn: self._on_custom_folder_menu(f, b.mapToGlobal(pos))
+            )
+
+            more_btn = QPushButton()
+            more_btn.setIcon(theme.icon("more", theme.SIDEBAR_MUTED))
+            more_btn.setToolTip(f"Rename or delete {folder}")
+            more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            set_property(more_btn, "navIcon")
+            more_btn.clicked.connect(
+                lambda _checked=False, f=folder, mb=more_btn: self._on_custom_folder_menu(
+                    f, mb.mapToGlobal(QPoint(0, mb.height()))
+                )
+            )
+
+            row_layout.addWidget(btn, 1)
+            row_layout.addWidget(more_btn)
+            self.custom_folders_layout.insertWidget(self.custom_folders_layout.count() - 1, row)
+            self.custom_folder_buttons[folder] = btn
+
+        active = self._button_for_folder(current_folder)
+        if active is not None:
+            if current_folder in self.custom_folder_buttons:
+                self._set_my_folders_expanded(True)
+            active.setChecked(True)
+
+    def _on_my_folders_menu(self, pos):
+        menu = QMenu(self)
+        new_action = menu.addAction(theme.icon("folder_plus"), "New folder…")
+        chosen = menu.exec(self.my_folders_toggle.mapToGlobal(pos))
+        menu.deleteLater()
+        if chosen is new_action:
+            self.create_folder_requested.emit()
+
+    def _on_custom_folder_menu(self, folder, global_pos):
+        menu = QMenu(self)
+        rename_action = menu.addAction(theme.icon("edit"), "Rename folder…")
+        delete_action = menu.addAction(theme.icon("trash", theme.TOMATO), "Delete folder…")
+        chosen = menu.exec(global_pos)
+        menu.deleteLater()
+        if chosen is rename_action:
+            self.rename_folder_requested.emit(folder)
+        elif chosen is delete_action:
+            self.delete_folder_requested.emit(folder)
+
+    def ask_folder_name(self, title, label, initial=""):
+        text, ok = QInputDialog.getText(self, title, label, QLineEdit.EchoMode.Normal, initial)
+        return text if ok else None
+
+    def confirm_delete_folder(self, folder, email_count):
+        if email_count:
+            noun = "message" if email_count == 1 else "messages"
+            detail = f"The {email_count} {noun} inside will be moved to Trash."
+        else:
+            detail = "This empty folder will be removed."
+        box = QMessageBox(
+            QMessageBox.Icon.Warning,
+            "Delete folder",
+            f'Delete folder "{folder}"?\n\n{detail}',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            self,
+        )
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.button(QMessageBox.StandardButton.Yes).setText("Delete folder")
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        return box.exec() == QMessageBox.StandardButton.Yes
+
+    def show_folder_error(self, title, message):
+        QMessageBox.warning(self, title, message)
+
     # --- Mail list ---------------------------------------------------------
     def show_emails(self, emails, folder, selected_id=None):
         """Rebuilds the list. Re-selects selected_id if it is still in the list."""
         table = self.ui.tableWidget
-        self.folder_buttons[folder][0].setChecked(True)
+        btn = self._button_for_folder(folder)
+        if btn is not None:
+            if folder in self.custom_folder_buttons:
+                self._set_my_folders_expanded(True)
+            btn.setChecked(True)
 
         # Block signals so selection_changed isn't emitted while rebuilding
         blocked = table.blockSignals(True)
@@ -462,11 +624,19 @@ class MainWindow(QMainWindow):
             delete = menu.addAction(theme.icon("trash", theme.TOMATO), "Delete permanently…")
             delete.setData(("delete", None))
             delete.setShortcut(QKeySequence.StandardKey.Delete)
+        builtin_targets = [f for f in target_folders if f in self.folder_buttons]
+        custom_targets = [f for f in target_folders if f not in self.folder_buttons]
         for title, kind in (("Move to", "move"), ("Copy to", "copy")):
             submenu = menu.addMenu(title)
-            for folder in target_folders:
+            for folder in builtin_targets:
                 icon_name = self.folder_buttons[folder][1]
                 submenu.addAction(theme.icon(icon_name), self.folder_labels[folder]).setData((kind, folder))
+            if builtin_targets and custom_targets:
+                submenu.addSeparator()
+            if custom_targets:
+                my_folders_menu = submenu.addMenu(theme.icon("folder"), "My Folders")
+                for folder in custom_targets:
+                    my_folders_menu.addAction(theme.icon("folder"), folder).setData((kind, folder))
             submenu.setEnabled(bool(target_folders))
 
         chosen = menu.exec(global_pos)
@@ -506,6 +676,9 @@ class MainWindow(QMainWindow):
             label = self.folder_labels[folder]
             count = counts.get(folder, 0)
             button.setText(f"{label}   {count}" if count else label)
+        for folder, button in self.custom_folder_buttons.items():
+            count = counts.get(folder, 0)
+            button.setText(f"{folder}   {count}" if count else folder)
 
     def search_text(self):
         return self.ui.searchBar.text()
@@ -657,6 +830,7 @@ class MainWindow(QMainWindow):
             ("Ctrl+Shift+F", "Forward"),
             ("Ctrl+Enter", "Send (in the message window)"),
             ("F5 / Ctrl+R", "Check for new mail"),
+            ("Ctrl+Shift+N", "New folder"),
             ("Ctrl+F", "Search"),
             ("↑ / ↓", "Move through the mail list"),
             ("Delete", "Move the selected mail to Trash (in Trash: delete permanently)"),

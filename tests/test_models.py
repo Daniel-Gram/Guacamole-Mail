@@ -203,6 +203,31 @@ def test_empty_message_depends_on_state():
     assert box.empty_message()[0] == "No matches"
 
 
+def test_mailbox_custom_folders_operations():
+    box = Mailbox()
+    box.set_custom_folders(["Work", "Receipts"])
+    assert box.can_modify_folder("Work") is True
+    for protected in ("Inbox", "Outbox", "Spam", "Trash", "My Folders"):
+        assert box.can_modify_folder(protected) is False
+
+    box.set_emails([
+        make_email(1, folder="Inbox", read=False),
+        make_email(2, folder="Work", read=False),
+        make_email(3, folder="Work", read=True),
+    ])
+    assert box.counts()["Work"] == 1
+    assert box.counts()["Receipts"] == 0
+    assert box.folder_email_count("Work") == 2
+
+    box.open_folder("Work")
+    assert [e.id for e in box.visible()] == [2, 3]
+    assert box.target_folders(make_email(2, folder="Work")) == ["Inbox", "Spam", "Trash", "Receipts"]
+    assert "Work" in box.empty_message()[1] or box.visible()
+
+    box.set_custom_folders(["Receipts"])
+    assert box.folder == "Inbox"  # Removed folder falls back to Inbox
+
+
 # --- Providers ---------------------------------------------------------------
 def test_suggest_servers():
     assert suggest_servers("me@gmail.com") == ("imap.gmail.com", "smtp.gmail.com", 465)

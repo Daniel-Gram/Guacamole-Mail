@@ -264,3 +264,70 @@ def test_empty_trash_deletes_only_trash_and_queues_server_deletes():
     # Only the server mail is deleted on the server; the local copy just disappears
     assert _queue() == [("trash", "t1", "INBOX", "TRASH"), ("delete", "t1", "TRASH", "")]
     assert database.empty_trash() == 0
+
+
+# --- Custom folders ("My Folders") -------------------------------------------
+def test_create_and_list_custom_folders():
+    assert database.create_folder("  Work  ") == "Work"
+    assert database.create_folder("Archive") == "Archive"
+    assert database.get_folders() == ["Archive", "Work"]
+
+    with pytest.raises(ValueError):
+        database.create_folder("   ")
+    with pytest.raises(ValueError):
+        database.create_folder("work")  # case-insensitive duplicate
+    for reserved in ("Inbox", "Outbox", "Sent", "Spam", "Trash", "My Folders", "my folders"):
+        with pytest.raises(ValueError):
+            database.create_folder(reserved)
+
+
+def test_rename_custom_folder_updates_emails_and_rejects_reserved():
+    database.create_folder("projects")
+    email_id = _save("proj-1")
+    database.move_email(email_id, "projects")
+
+    # Case-only rename works
+    assert database.rename_folder("projects", "Projects") == "Projects"
+    assert database.get_folders() == ["Projects"]
+    assert database.get_saved_emails()[0]["folder"] == "Projects"
+
+    # Full rename moves emails along
+    assert database.rename_folder("Projects", "Clients") == "Clients"
+    assert database.get_folders() == ["Clients"]
+    assert database.get_saved_emails()[0]["folder"] == "Clients"
+
+    database.create_folder("Personal")
+    with pytest.raises(ValueError):
+        database.rename_folder("Clients", "personal")
+    for reserved in ("Inbox", "Outbox", "Sent", "Spam", "Trash", "My Folders"):
+        with pytest.raises(ValueError):
+            database.rename_folder("Clients", reserved)
+        with pytest.raises(ValueError):
+            database.rename_folder(reserved, "Other")
+
+
+def test_delete_custom_folder_moves_emails_to_trash_and_protects_builtins():
+    database.create_folder("Receipts")
+    srv_id = _save_server("srv-r")
+    local_id = database.copy_email(srv_id, "Receipts")
+    database.move_email(srv_id, "Receipts")
+
+    moved = database.delete_folder("Receipts")
+    assert moved == 2
+    assert database.get_folders() == []
+    rows = {m["id"]: m for m in database.get_saved_emails()}
+    assert rows[srv_id]["folder"] == "Trash"
+    assert rows[local_id]["folder"] == "Trash"
+    assert _queue() == [("trash", "srv-r", "INBOX", "TRASH")]
+
+    for reserved in ("Inbox", "Outbox", "Sent", "Spam", "Trash", "My Folders", "my folders"):
+        with pytest.raises(ValueError):
+            database.delete_folder(reserved)
+    with pytest.raises(ValueError):
+        database.delete_folder("Missing")
+
+
+def test_clear_emails_clears_custom_folders():
+    database.create_folder("Temp")
+    database.clear_emails()
+    assert database.get_folders() == []

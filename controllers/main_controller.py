@@ -11,12 +11,13 @@ from controllers.compose_controller import ComposeController
 from controllers.login_controller import LoginController
 from models import account
 from models.email import Email
-from models.mailbox import FOLDERS, Mailbox
+from models.mailbox import FOLDERS, ROOT_FOLDER, Mailbox
 from models.sync_worker import MailWorker
 from models.attachment import safe_filename
 from SQL.database import (
-    copy_email, delete_email, empty_trash, get_attachment_data, get_attachments, get_attachments_with_data,
-    get_saved_emails, mark_read, move_email, set_read,
+    copy_email, create_folder, delete_email, delete_folder, empty_trash, get_attachment_data,
+    get_attachments, get_attachments_with_data, get_folders, get_saved_emails, mark_read, move_email,
+    rename_folder, set_read,
 )
 from views.main_window import MainWindow
 
@@ -31,6 +32,9 @@ class MainController(QObject):
         self._closing = False
 
         self.view.folder_selected.connect(self.open_folder)
+        self.view.create_folder_requested.connect(self.create_folder)
+        self.view.rename_folder_requested.connect(self.rename_folder)
+        self.view.delete_folder_requested.connect(self.delete_folder)
         self.view.search_changed.connect(self.search)
         self.view.selection_changed.connect(self.show_selected_email)
         self.view.mail_menu_requested.connect(self.open_mail_menu)
@@ -46,6 +50,7 @@ class MainController(QObject):
         self.view.close_requested.connect(self.request_close)
 
         self.view.set_account(account.current_user())
+        self.reload_folders()
         self.refresh_list()
         self.start_worker()
 
@@ -88,7 +93,80 @@ class MainController(QObject):
             self.view.set_sync_status("Offline – will retry")
             self.view.show_status(message, 10000)
 
-    # --- Mail list ---------------------------------------------------------
+    # --- Folders & mail list -----------------------------------------------
+    def reload_folders(self):
+        self.mailbox.set_custom_folders(get_folders())
+        self.view.set_custom_folders(self.mailbox.custom_folders, self.mailbox.folder)
+
+    def create_folder(self):
+        initial = ""
+        while True:
+            name = self.view.ask_folder_name("New folder", f"Folder name inside {ROOT_FOLDER}:", initial)
+            if name is None:
+                return
+            try:
+                created = create_folder(name)
+                break
+            except ValueError as exc:
+                self.view.show_folder_error("Could not create folder", str(exc))
+                initial = name.strip()
+            except Exception as exc:
+                self.view.show_folder_error("Could not create folder", str(exc))
+                return
+        self.reload_folders()
+        self.open_folder(created)
+        self.view.show_status(f'Created folder "{created}".', 4000)
+
+    def rename_folder(self, folder):
+        if not self.mailbox.can_modify_folder(folder):
+            return
+        initial = folder
+        while True:
+            new_name = self.view.ask_folder_name("Rename folder", f'New name for "{folder}":', initial)
+            if new_name is None or new_name.strip() == folder:
+                return
+            try:
+                renamed = rename_folder(folder, new_name)
+                break
+            except ValueError as exc:
+                self.view.show_folder_error("Could not rename folder", str(exc))
+                initial = new_name.strip()
+            except Exception as exc:
+                self.view.show_folder_error("Could not rename folder", str(exc))
+                return
+        was_open = self.mailbox.folder == folder
+        self.mailbox.set_emails([Email.from_row(row) for row in get_saved_emails()])
+        self.mailbox.set_custom_folders(get_folders())
+        if was_open:
+            self.mailbox.folder = renamed
+        self.view.set_custom_folders(self.mailbox.custom_folders, self.mailbox.folder)
+        self.refresh_list()
+        self.view.show_status(f'Renamed "{folder}" to "{renamed}".', 4000)
+
+    def delete_folder(self, folder):
+        if not self.mailbox.can_modify_folder(folder):
+            return
+        email_count = self.mailbox.folder_email_count(folder)
+        if not self.view.confirm_delete_folder(folder, email_count):
+            return
+        try:
+            moved = delete_folder(folder)
+        except Exception as exc:
+            self.view.show_folder_error("Could not delete folder", str(exc))
+            return
+        was_open = self.mailbox.folder == folder
+        self.mailbox.set_emails([Email.from_row(row) for row in get_saved_emails()])
+        self.mailbox.set_custom_folders(get_folders())
+        if was_open:
+            self.mailbox.open_folder("Inbox")
+        self.view.set_custom_folders(self.mailbox.custom_folders, self.mailbox.folder)
+        self.refresh_list()
+        if moved:
+            self.view.show_status(f'Deleted folder "{folder}" ({moved} moved to Trash).', 4000)
+            self.refresh_now()
+        else:
+            self.view.show_status(f'Deleted folder "{folder}".', 4000)
+
     def open_folder(self, folder):
         self.mailbox.open_folder(folder)
         self.refresh_list()
@@ -200,7 +278,7 @@ class MainController(QObject):
 
     def move(self, email, folder):
         if self._apply(lambda: move_email(email.id, folder), "Could not move the mail"):
-            self.view.show_status(f"Moved to {FOLDERS[folder]}.", 4000)
+            self.view.show_status(f"Moved to {self.mailbox.folder_label(folder)}.", 4000)
             self.refresh_now()  # Carry out a server-side trash/restore right away
 
     def delete(self, email):
@@ -212,7 +290,7 @@ class MainController(QObject):
 
     def copy(self, email, folder):
         if self._apply(lambda: copy_email(email.id, folder), "Could not copy the mail"):
-            self.view.show_status(f"Copied to {FOLDERS[folder]}.", 4000)
+            self.view.show_status(f"Copied to {self.mailbox.folder_label(folder)}.", 4000)
 
     def empty_trash(self):
         count = self.mailbox.trash_count()
@@ -305,6 +383,7 @@ class MainController(QObject):
 
         account.sign_out()
         self.mailbox.clear()
+        self.view.set_custom_folders([], "Inbox")
         self.view.clear_search()
         self.open_folder("Inbox")
         self.view.clear_status()

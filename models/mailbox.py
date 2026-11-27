@@ -6,11 +6,13 @@ from models.email import Email
 
 # Database folder name -> label shown in the sidebar
 FOLDERS = {"Inbox": "Inbox", "Outbox": "Sent", "Spam": "Spam", "Trash": "Trash"}
+ROOT_FOLDER = "My Folders"
 
 
 class Mailbox:
     def __init__(self):
         self.emails: List[Email] = []
+        self.custom_folders: List[str] = []
         self.folder = "Inbox"
         self.query = ""
         self.selected_id: Optional[int] = None
@@ -18,13 +20,34 @@ class Mailbox:
     def set_emails(self, emails: List[Email]):
         self.emails = list(emails)
 
+    def set_custom_folders(self, folders: List[str]):
+        self.custom_folders = list(folders)
+        if self.folder not in FOLDERS and self.folder not in self.custom_folders:
+            self.folder = "Inbox"
+            self.selected_id = None
+
     def clear(self):
         self.emails = []
+        self.custom_folders = []
         self.query = ""
         self.selected_id = None
 
+    def all_folders(self) -> Dict[str, str]:
+        """All folder keys mapped to their sidebar display labels."""
+        return {**FOLDERS, **{f: f for f in self.custom_folders}}
+
+    def folder_label(self, folder: str) -> str:
+        return FOLDERS.get(folder, folder)
+
+    def is_custom_folder(self, folder: str) -> bool:
+        return folder in self.custom_folders
+
+    def can_modify_folder(self, folder: str) -> bool:
+        """Only user-created folders inside My Folders can be renamed or deleted."""
+        return folder in self.custom_folders
+
     def open_folder(self, folder: str):
-        if folder not in FOLDERS:
+        if folder not in FOLDERS and folder not in self.custom_folders:
             raise ValueError(f"Unknown folder: {folder}")
         if folder != self.folder:
             self.selected_id = None
@@ -35,17 +58,23 @@ class Mailbox:
         return [e for e in self.emails if e.folder == self.folder and e.matches(self.query)]
 
     def counts(self) -> Dict[str, int]:
-        """Badge numbers per folder: unread inbox mail and outbox mail still waiting to be sent."""
-        return {
+        """Badge numbers per folder: unread inbox/custom mail and outbox mail waiting to be sent."""
+        result = {
             "Inbox": sum(1 for e in self.emails if e.folder == "Inbox" and e.is_unread),
             "Outbox": sum(1 for e in self.emails if e.folder == "Outbox" and not e.sent),
             "Spam": 0,
             "Trash": 0,
         }
+        for folder in self.custom_folders:
+            result[folder] = sum(1 for e in self.emails if e.folder == folder and e.is_unread)
+        return result
 
     def target_folders(self, email: Email) -> List[str]:
         """Folders a mail can be moved or copied to: every folder except its own and the Outbox."""
-        return [f for f in FOLDERS if f not in (email.folder, "Outbox")]
+        return [f for f in self.all_folders() if f not in (email.folder, "Outbox")]
+
+    def folder_email_count(self, folder: str) -> int:
+        return sum(1 for e in self.emails if e.folder == folder)
 
     def trash_count(self) -> int:
         return sum(1 for e in self.emails if e.folder == "Trash")
@@ -60,4 +89,6 @@ class Mailbox:
             return "Select an email to read", "Pick a message from the list on the left."
         if self.query.strip():
             return "No matches", "Try a different search."
-        return "Nothing here yet", f"Your {FOLDERS[self.folder].lower()} folder is empty."
+        label = self.folder_label(self.folder)
+        display = label.lower() if self.folder in FOLDERS else f'"{label}"'
+        return "Nothing here yet", f"Your {display} folder is empty."

@@ -4,6 +4,8 @@ import uuid
 from typing import Any, Dict, List
 
 DB_PATH = "SQL/mails.db"
+ROOT_FOLDER_NAME = "My Folders"
+RESERVED_FOLDER_NAMES = frozenset({"inbox", "outbox", "sent", "spam", "trash", "my folders"})
 
 
 def get_db():
@@ -89,6 +91,13 @@ def init_db():
                 host_imap TEXT NOT NULL,
                 host_smtp TEXT NOT NULL,
                 port_smtp INTEGER NOT NULL DEFAULT 465
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS folders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
         conn.commit()
@@ -195,6 +204,25 @@ def set_read(ID, read: bool):
         conn.commit()
 
 
+def _move_row_to_folder(conn, row, folder: str):
+    """Moves an email row to folder, keeping server Trash/restore actions in sync."""
+    server_folder = row["server_folder"] or ""
+    if folder == "Trash" and server_folder in ("INBOX", "SENT"):
+        # Also move it to the server's Trash
+        _enqueue(conn, "trash", row["message_id"], server_folder, "TRASH")
+        server_folder = "TRASH"
+    elif row["folder"] == "Trash" and folder != "Trash" and server_folder == "TRASH":
+        # Taken out of Trash: put it back where it came from on the server
+        server_folder = "SENT" if row["email_sent"] else "INBOX"
+        _enqueue(conn, "restore", row["message_id"], "TRASH", server_folder)
+    conn.execute("""
+        UPDATE emails
+        SET mark_read = CASE WHEN folder = 'Outbox' THEN 1 ELSE mark_read END,
+            folder = ?, server_folder = ?
+        WHERE id = ?
+    """, (folder, server_folder, row["id"]))
+
+
 def move_email(ID, folder: str):
     """
     Moves a mail to another local folder.
@@ -207,21 +235,7 @@ def move_email(ID, folder: str):
         row = conn.execute("SELECT * FROM emails WHERE id = ?", (ID,)).fetchone()
         if row is None:
             return
-        server_folder = row["server_folder"] or ""
-        if folder == "Trash" and server_folder in ("INBOX", "SENT"):
-            # Also move it to the server's Trash
-            _enqueue(conn, "trash", row["message_id"], server_folder, "TRASH")
-            server_folder = "TRASH"
-        elif row["folder"] == "Trash" and folder != "Trash" and server_folder == "TRASH":
-            # Taken out of Trash: put it back where it came from on the server
-            server_folder = "SENT" if row["email_sent"] else "INBOX"
-            _enqueue(conn, "restore", row["message_id"], "TRASH", server_folder)
-        conn.execute("""
-            UPDATE emails
-            SET mark_read = CASE WHEN folder = 'Outbox' THEN 1 ELSE mark_read END,
-                folder = ?, server_folder = ?
-            WHERE id = ?
-        """, (folder, server_folder, ID))
+        _move_row_to_folder(conn, row, folder)
         conn.commit()
 
 
@@ -391,4 +405,75 @@ def clear_emails():
         conn.execute("DELETE FROM emails")
         conn.execute("DELETE FROM attachments")
         conn.execute("DELETE FROM pending_actions")
+        conn.execute("DELETE FROM folders")
         conn.commit()
+
+
+# --- Custom folders (inside "My Folders") -----------------------------------
+def _validate_custom_folder_name(name: str) -> str:
+    clean = (name or "").strip()
+    if not clean:
+        raise ValueError("Folder name cannot be empty.")
+    if clean.casefold() in RESERVED_FOLDER_NAMES:
+        raise ValueError(f'"{clean}" is a reserved folder name.')
+    return clean
+
+
+def get_folders() -> List[str]:
+    """Returns all user-created folder names, sorted alphabetically."""
+    init_db()
+    with get_db() as conn:
+        rows = conn.execute("SELECT name FROM folders ORDER BY name COLLATE NOCASE ASC").fetchall()
+        return [row["name"] for row in rows]
+
+
+def create_folder(name: str) -> str:
+    """Creates a new custom folder inside My Folders and returns its saved name."""
+    clean = _validate_custom_folder_name(name)
+    init_db()
+    with get_db() as conn:
+        existing = conn.execute("SELECT 1 FROM folders WHERE name = ? COLLATE NOCASE", (clean,)).fetchone()
+        if existing is not None:
+            raise ValueError(f'A folder named "{clean}" already exists.')
+        conn.execute("INSERT INTO folders (name) VALUES (?)", (clean,))
+        conn.commit()
+    return clean
+
+
+def rename_folder(old_name: str, new_name: str) -> str:
+    """Renames a custom folder and moves all of its emails to the new folder name."""
+    old_clean = (old_name or "").strip()
+    if old_clean.casefold() in RESERVED_FOLDER_NAMES:
+        raise ValueError("Built-in folders cannot be renamed.")
+    new_clean = _validate_custom_folder_name(new_name)
+    init_db()
+    with get_db() as conn:
+        row = conn.execute("SELECT id, name FROM folders WHERE name = ? COLLATE NOCASE", (old_clean,)).fetchone()
+        if row is None:
+            raise ValueError(f'Folder "{old_clean}" does not exist.')
+        if new_clean.casefold() != row["name"].casefold():
+            conflict = conn.execute("SELECT 1 FROM folders WHERE name = ? COLLATE NOCASE", (new_clean,)).fetchone()
+            if conflict is not None:
+                raise ValueError(f'A folder named "{new_clean}" already exists.')
+        conn.execute("UPDATE folders SET name = ? WHERE id = ?", (new_clean, row["id"]))
+        conn.execute("UPDATE emails SET folder = ? WHERE folder = ?", (new_clean, row["name"]))
+        conn.commit()
+    return new_clean
+
+
+def delete_folder(name: str) -> int:
+    """Deletes a custom folder and moves any messages inside it to Trash. Returns moved count."""
+    clean = (name or "").strip()
+    if clean.casefold() in RESERVED_FOLDER_NAMES:
+        raise ValueError("Built-in folders cannot be deleted.")
+    init_db()
+    with get_db() as conn:
+        row = conn.execute("SELECT id, name FROM folders WHERE name = ? COLLATE NOCASE", (clean,)).fetchone()
+        if row is None:
+            raise ValueError(f'Folder "{clean}" does not exist.')
+        emails = conn.execute("SELECT * FROM emails WHERE folder = ? ORDER BY id", (row["name"],)).fetchall()
+        for email_row in emails:
+            _move_row_to_folder(conn, email_row, "Trash")
+        conn.execute("DELETE FROM folders WHERE id = ?", (row["id"],))
+        conn.commit()
+        return len(emails)

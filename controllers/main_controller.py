@@ -1,5 +1,7 @@
 """Connects the main window to the mailbox state and the background sync."""
 
+import os
+import tempfile
 from datetime import datetime
 
 from PySide6.QtCore import QObject, QTimer
@@ -11,7 +13,11 @@ from models import account
 from models.email import Email
 from models.mailbox import FOLDERS, Mailbox
 from models.sync_worker import MailWorker
-from SQL.database import copy_email, delete_email, empty_trash, get_saved_emails, mark_read, move_email, set_read
+from models.attachment import safe_filename
+from SQL.database import (
+    copy_email, delete_email, empty_trash, get_attachment_data, get_attachments, get_attachments_with_data,
+    get_saved_emails, mark_read, move_email, set_read,
+)
 from views.main_window import MainWindow
 
 
@@ -30,6 +36,8 @@ class MainController(QObject):
         self.view.mail_menu_requested.connect(self.open_mail_menu)
         self.view.trash_requested.connect(self.trash_selected)
         self.view.empty_trash_requested.connect(self.empty_trash)
+        self.view.attachment_requested.connect(self.handle_attachment)
+        self._temp_dir = None  # Where opened attachments are written (removed on exit)
         self.view.compose_requested.connect(self.open_compose)
         self.view.reply_requested.connect(self.open_reply)
         self.view.forward_requested.connect(self.open_forward)
@@ -119,7 +127,43 @@ class MainController(QObject):
             except Exception as exc:
                 self.view.show_status(f"Could not mark as read: {exc}", 5000)
 
-        self.view.show_email(email)
+        try:
+            attachments = get_attachments(email.id)
+            inline = get_attachments_with_data(email.id) if any(a["inline"] for a in attachments) else []
+            inline = [a for a in inline if a["inline"]]
+        except Exception as exc:
+            attachments, inline = [], []
+            self.view.show_status(f"Could not load the attachments: {exc}", 5000)
+        self.view.show_email(email, attachments, inline)
+
+    # --- Attachments -------------------------------------------------------
+    def handle_attachment(self, attachment_id, action):
+        try:
+            info = next((a for a in get_attachments(self.mailbox.selected_id) if a["id"] == attachment_id), None)
+            data = get_attachment_data(attachment_id) if info else None
+            if data is None:
+                self.view.show_status("That attachment is no longer available.", 5000)
+                return
+            filename = safe_filename(info["filename"])
+            if action == "save":
+                path = self.view.ask_save_path(filename)
+                if not path:
+                    return
+                with open(path, "wb") as f:
+                    f.write(data)
+                self.view.show_status(f"Saved {os.path.basename(path)}.", 4000)
+            elif action == "open":
+                if self._temp_dir is None:
+                    self._temp_dir = tempfile.TemporaryDirectory(prefix="guacmail-")
+                # A folder per attachment, so two files with the same name don't overwrite each other
+                folder = os.path.join(self._temp_dir.name, str(attachment_id))
+                os.makedirs(folder, exist_ok=True)
+                path = os.path.join(folder, filename)
+                with open(path, "wb") as f:
+                    f.write(data)
+                self.view.open_file(path)
+        except Exception as exc:
+            self.view.show_status(f"Could not {action} the attachment: {exc}", 6000)
 
     # --- Mail actions (right-click menu) ------------------------------------
     def open_mail_menu(self, row, global_pos):
@@ -228,7 +272,12 @@ class MainController(QObject):
         email = self._selected_email()
         if email is None:
             return
-        self._open_prefilled_compose(email.forward_draft(), "Forward", email.subject)
+        draft = email.forward_draft()
+        try:
+            draft["attachments"] = get_attachments_with_data(email.id, include_inline=False)
+        except Exception as exc:
+            self.view.show_status(f"Could not load the attachments: {exc}", 5000)
+        self._open_prefilled_compose(draft, "Forward", email.subject)
 
     def on_compose_closed(self):
         if self.compose is not None:

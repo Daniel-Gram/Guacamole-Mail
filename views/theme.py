@@ -53,6 +53,7 @@ _ICON_PATHS = {
     "reply": '<path d="M9 17l-5-5 5-5"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/>',
     "reply_all": '<path d="M7 17l-5-5 5-5"/><path d="M12 17l-5-5 5-5"/><path d="M22 18v-2a4 4 0 0 0-4-4H7"/>',
     "forward": '<path d="M15 17l5-5-5-5"/><path d="M4 18v-2a4 4 0 0 1 4-4h12"/>',
+    "attachment": '<path d="M21 11.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9"/>',
 }
 
 
@@ -240,6 +241,26 @@ QGroupBox {{
     margin: 0;
 }}
 QSplitter::handle {{ background: transparent; }}
+
+/* Attachment list in the compose window (otherwise it takes the system's, possibly dark, colours) */
+QListWidget {{
+    background: {SURFACE};
+    color: {TEXT};
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+    padding: 4px;
+    outline: none;
+}}
+QListWidget::item {{
+    color: {TEXT};
+    padding: 3px 6px;
+    border-radius: 6px;
+}}
+QListWidget::item:hover {{ background: {CREAM}; }}
+QListWidget::item:selected {{
+    background: {FLESH};
+    color: {TEXT};
+}}
 
 /* Mail list */
 QTableWidget {{

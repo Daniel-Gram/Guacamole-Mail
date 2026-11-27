@@ -67,6 +67,20 @@ def init_db():
                 last_error TEXT DEFAULT ''
             )
         """)
+        # Files attached to a mail. inline = an image shown inside the HTML body (cid:), not in the list.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS attachments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email_id INTEGER NOT NULL,
+                filename TEXT NOT NULL,
+                content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+                size INTEGER NOT NULL DEFAULT 0,
+                content_id TEXT DEFAULT '',
+                inline BOOL NOT NULL DEFAULT 0,
+                data BLOB NOT NULL
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS attachments_email ON attachments (email_id)")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS credentials (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -107,8 +121,53 @@ def save_email(email_data: Dict[str, Any]) -> bool:
             email_data.get("email_sent", 0),
             email_data.get("server_folder", ""),
         ))
+        is_new = cur.rowcount > 0
+        if is_new:
+            _insert_attachments(conn, cur.lastrowid, email_data.get("attachments") or ())
         conn.commit()
-        return cur.rowcount > 0  # True if a new row was inserted
+        return is_new  # True if a new row was inserted
+
+
+# --- Attachments --------------------------------------------------------------
+def _insert_attachments(conn, email_id, attachments):
+    """attachments: dicts with filename, content_type, data (bytes), and optionally content_id, inline."""
+    for att in attachments:
+        data = bytes(att["data"])
+        conn.execute("""
+            INSERT INTO attachments (email_id, filename, content_type, size, content_id, inline, data)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (email_id, att["filename"], att.get("content_type") or "application/octet-stream",
+              len(data), att.get("content_id", ""), int(bool(att.get("inline"))), data))
+
+
+def get_attachments(email_id) -> List[Dict[str, Any]]:
+    """Attachment details of a mail, without the file data."""
+    with get_db() as conn:
+        rows = conn.execute("""
+            SELECT id, email_id, filename, content_type, size, content_id, inline
+            FROM attachments WHERE email_id = ? ORDER BY id
+        """, (email_id,))
+        return [dict(row) for row in rows]
+
+
+def get_attachment_data(ID) -> bytes | None:
+    with get_db() as conn:
+        row = conn.execute("SELECT data FROM attachments WHERE id = ?", (ID,)).fetchone()
+        return bytes(row["data"]) if row else None
+
+
+def get_attachments_with_data(email_id, include_inline=True) -> List[Dict[str, Any]]:
+    """Attachments of a mail including the file data (for sending, forwarding and inline images)."""
+    with get_db() as conn:
+        rows = conn.execute("SELECT * FROM attachments WHERE email_id = ? ORDER BY id", (email_id,))
+        result = [dict(row) for row in rows]
+    for att in result:
+        att["data"] = bytes(att["data"])
+    return [a for a in result if include_inline or not a["inline"]]
+
+
+def _delete_attachments(conn, where_sql, params=()):
+    conn.execute(f"DELETE FROM attachments WHERE email_id IN (SELECT id FROM emails WHERE {where_sql})", params)
 
 
 def get_saved_emails() -> List[Dict[str, Any]]:
@@ -116,7 +175,13 @@ def get_saved_emails() -> List[Dict[str, Any]]:
     """Returns all saved mails, newest first."""
     with get_db() as conn:
         cur = conn.cursor()
-        cur.execute("SELECT * FROM emails ORDER BY date_str DESC")
+        # attachment_count: files shown in the list (not inline images). Never loads the file data.
+        cur.execute("""
+            SELECT emails.*,
+                   (SELECT COUNT(*) FROM attachments a WHERE a.email_id = emails.id AND a.inline = 0)
+                   AS attachment_count
+            FROM emails ORDER BY date_str DESC
+        """)
         return [dict(row) for row in cur.fetchall()]
 
 def mark_read(ID):
@@ -168,6 +233,7 @@ def delete_email(ID):
             return
         if row["server_folder"]:
             _enqueue(conn, "delete", row["message_id"], row["server_folder"])
+        _delete_attachments(conn, "id = ?", (ID,))
         conn.execute("DELETE FROM emails WHERE id = ?", (ID,))
         conn.commit()
 
@@ -179,6 +245,7 @@ def empty_trash() -> int:
         for row in rows:
             if row["server_folder"]:
                 _enqueue(conn, "delete", row["message_id"], row["server_folder"])
+        _delete_attachments(conn, "folder = 'Trash'")
         conn.execute("DELETE FROM emails WHERE folder = 'Trash'")
         conn.commit()
         return len(rows)
@@ -240,10 +307,25 @@ def copy_email(ID, folder: str) -> int | None:
             1 if row["folder"] == "Outbox" else row["mark_read"],
             row["email_sent"],
         ))
+        conn.execute("""
+            INSERT INTO attachments (email_id, filename, content_type, size, content_id, inline, data)
+            SELECT ?, filename, content_type, size, content_id, inline, data FROM attachments WHERE email_id = ?
+        """, (cur.lastrowid, ID))
         conn.commit()
         return cur.lastrowid
 
 # Get latest email based on date_str
+def known_message_ids(message_ids) -> set:
+    """Which of these Message-IDs are already stored (lets the sync skip downloading them)."""
+    ids = [m for m in message_ids if m]
+    if not ids:
+        return set()
+    with get_db() as conn:
+        placeholders = ",".join("?" * len(ids))
+        rows = conn.execute(f"SELECT message_id FROM emails WHERE message_id IN ({placeholders})", ids)
+        return {row["message_id"] for row in rows}
+
+
 def get_latest_email(folder: str | None = None) -> Dict[str, Any] | None:
   init_db()
   with get_db() as conn:
@@ -307,5 +389,6 @@ def clear_credentials():
 def clear_emails():
     with get_db() as conn:
         conn.execute("DELETE FROM emails")
+        conn.execute("DELETE FROM attachments")
         conn.execute("DELETE FROM pending_actions")
         conn.commit()

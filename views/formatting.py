@@ -31,3 +31,13 @@ def set_property(widget, name, value=True):
     widget.setProperty(name, value)
     widget.style().unpolish(widget)
     widget.style().polish(widget)
+
+
+def human_size(num_bytes):
+    """'512 B', '12 KB', '3.4 MB'."""
+    num_bytes = int(num_bytes or 0)
+    if num_bytes < 1024:
+        return f"{num_bytes} B"
+    if num_bytes < 1024 * 1024:
+        return f"{num_bytes / 1024:.0f} KB"
+    return f"{num_bytes / (1024 * 1024):.1f} MB"

@@ -1,3 +1,4 @@
+import mimetypes
 import smtplib
 from email.message import EmailMessage
 import ssl
@@ -5,7 +6,22 @@ from SQL.database import save_email, get_credentials
 from datetime import datetime
 from email.utils import make_msgid
 
-def send_email(recipient: str, subject: str, body: str, cc: str = "", bcc: str = "", message_id: str = "", in_reply_to: str = "") -> bool:
+def guess_content_type(filename: str) -> str:
+    content_type, _encoding = mimetypes.guess_type(filename)
+    return content_type or "application/octet-stream"
+
+
+def add_attachments(msg: EmailMessage, attachments):
+    """attachments: dicts with filename, data (bytes) and optionally content_type."""
+    for att in attachments:
+        content_type = att.get("content_type") or guess_content_type(att["filename"])
+        maintype, _slash, subtype = content_type.partition("/")
+        if not subtype:
+            maintype, subtype = "application", "octet-stream"
+        msg.add_attachment(bytes(att["data"]), maintype=maintype, subtype=subtype, filename=att["filename"])
+
+
+def send_email(recipient: str, subject: str, body: str, cc: str = "", bcc: str = "", message_id: str = "", in_reply_to: str = "", attachments=()) -> bool:
     try:
         creds = get_credentials()
         if not creds:
@@ -27,6 +43,7 @@ def send_email(recipient: str, subject: str, body: str, cc: str = "", bcc: str =
             msg["In-Reply-To"] = ref
             msg["References"] = ref
         msg.set_content(body)
+        add_attachments(msg, attachments)  # Turns it into a multipart message if there are any
 
         # Connect and send over SMTP with a verified TLS connection
         context = ssl.create_default_context()
@@ -40,7 +57,7 @@ def send_email(recipient: str, subject: str, body: str, cc: str = "", bcc: str =
         return False
 
 
-def queue_mail(recipient: str, subject: str, body: str, cc: str = "", bcc: str = "", in_reply_to: str = "") -> bool:
+def queue_mail(recipient: str, subject: str, body: str, cc: str = "", bcc: str = "", in_reply_to: str = "", attachments=()) -> bool:
     # Saves the mail to the Outbox; the background thread sends it when online.
     parsed_mail = {
         "message_id": make_msgid().strip("<>"),  # Unique ID; also used as the sent Message-ID header
@@ -54,5 +71,10 @@ def queue_mail(recipient: str, subject: str, body: str, cc: str = "", bcc: str =
         "body": body,
         "folder": "Outbox",
         "email_sent": 0,
+        "attachments": [
+            {"filename": a["filename"], "data": a["data"],
+             "content_type": a.get("content_type") or guess_content_type(a["filename"])}
+            for a in attachments
+        ],
     }
     return save_email(parsed_mail)

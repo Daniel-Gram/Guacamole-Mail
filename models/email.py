@@ -31,6 +31,7 @@ class Email:
     sent: bool
     message_id: str = ""
     in_reply_to: str = ""
+    attachment_count: int = 0  # Files listed with the mail (inline images not counted)
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "Email":
@@ -50,6 +51,7 @@ class Email:
             sent=bool(row.get("email_sent")),
             message_id=row.get("message_id") or "",
             in_reply_to=row.get("in_reply_to") or "",
+            attachment_count=row.get("attachment_count") or 0,
         )
 
     @property

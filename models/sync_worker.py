@@ -6,7 +6,7 @@ from mailFunctions.inbox import check_for_new_email
 from mailFunctions.outbox import send_email
 from mailFunctions.server_actions import process_pending_actions
 from models.email import Email
-from SQL.database import get_outbox_mails, get_saved_emails, mark_sent_mails
+from SQL.database import get_attachments_with_data, get_outbox_mails, get_saved_emails, mark_sent_mails
 
 
 class MailWorker(QThread):
@@ -64,6 +64,7 @@ class MailWorker(QThread):
                         mail.get("cc", ""), mail.get("bcc", ""),
                         mail.get("message_id") or "",
                         mail.get("in_reply_to") or "",
+                        get_attachments_with_data(mail["id"]),
                     ):
                         mark_sent_mails(mail["id"])
                 self.publish_saved_emails()

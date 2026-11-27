@@ -5,20 +5,21 @@ does through signals; it never touches the database or the network.
 """
 
 import html as _html
+import os
 from email.utils import getaddresses
 
-from PySide6.QtCore import QEvent, QPoint, QSettings, Qt, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QContextMenuEvent, QDesktopServices, QFont, QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QPoint, QSettings, QStandardPaths, Qt, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QContextMenuEvent, QCursor, QDesktopServices, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QAbstractItemView, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
 from views import APP_NAME, APP_VERSION, theme
-from views.formatting import friendly_date, full_date, set_property
-from views.mail_html import empty_state_html, plain_text_html, too_big_for_html, wrap_mail_html
+from views.formatting import friendly_date, full_date, human_size, set_property
+from views.mail_html import empty_state_html, inline_images, plain_text_html, too_big_for_html, wrap_mail_html
 from views.send_animation import SendAnimation
 from views.ui_mainwindow import Ui_MainWindow
 
@@ -50,6 +51,7 @@ class MainWindow(QMainWindow):
     mail_menu_requested = Signal(int, QPoint)  # Row and global position of a right-click
     trash_requested = Signal()  # Delete key in the mail list
     empty_trash_requested = Signal()
+    attachment_requested = Signal(int, str)  # Attachment id, "open" or "save"
     compose_requested = Signal()
     reply_requested = Signal(bool)
     forward_requested = Signal()
@@ -231,8 +233,18 @@ class MainWindow(QMainWindow):
         self.mail_meta.setWordWrap(True)
         self.mail_meta.setTextFormat(Qt.TextFormat.RichText)
         self.mail_meta.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        # Received files, as links: click one for Open / Save as…
+        self.mail_attachments = QLabel()
+        self.mail_attachments.setObjectName("mailAttachments")
+        self.mail_attachments.setWordWrap(True)
+        self.mail_attachments.setTextFormat(Qt.TextFormat.RichText)
+        self.mail_attachments.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse
+                                                      | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+        self.mail_attachments.linkActivated.connect(self._on_attachment_link)
+        self.mail_attachments.hide()
         header_layout.addLayout(subject_row)
         header_layout.addWidget(self.mail_meta)
+        header_layout.addWidget(self.mail_attachments)
         self.mail_header.hide()
 
         self.mail_view = QWebEngineView()
@@ -281,6 +293,7 @@ class MainWindow(QMainWindow):
         table.setColumnWidth(0, 140)
         self.unread_icon = theme.dot_icon(theme.AVOCADO)
         self.read_icon = theme.dot_icon("transparent")
+        self.attachment_icon = theme.icon("attachment", theme.TEXT_MUTED)
 
         # Right-click menu on mails. The right-click itself must not select (and so open and
         # mark as read) the mail, so the press is swallowed in eventFilter.
@@ -400,6 +413,9 @@ class MainWindow(QMainWindow):
             item.setToolTip(email.correspondent if col == 0 else value)
             if col == 0:
                 item.setIcon(self.unread_icon if unread else self.read_icon)
+            if col == 1 and email.attachment_count:
+                item.setIcon(self.attachment_icon)
+                item.setToolTip(f"{value}  ·  {email.attachment_count} attachment(s)")
             if col == 2:
                 item.setForeground(QColor(theme.TEXT if unread else theme.TEXT_MUTED))
             table.setItem(row, col, item)
@@ -504,12 +520,53 @@ class MainWindow(QMainWindow):
     # --- Reading pane ------------------------------------------------------
     def show_empty_state(self, title, subtitle):
         self.mail_header.hide()
+        self._show_attachments([])
         self.reply_action.setEnabled(False)
         self.reply_all_action.setEnabled(False)
         self.forward_action.setEnabled(False)
         self.mail_view.setHtml(empty_state_html(title, subtitle), QUrl("about:blank"))
 
-    def show_email(self, email):
+    def _show_attachments(self, attachments):
+        files = [a for a in attachments if not a.get("inline")]
+        if not files:
+            self.mail_attachments.hide()
+            self.mail_attachments.clear()
+            return
+        links = []
+        for att in files:
+            links.append(
+                f'<a href="att:{att["id"]}" style="color:{theme.AVOCADO};text-decoration:none;">'
+                f'📎&nbsp;{_html.escape(att["filename"])}</a>'
+                f'<span style="color:{theme.TEXT_MUTED};">&nbsp;({human_size(att["size"])})</span>'
+            )
+        self.mail_attachments.setText("&nbsp;&nbsp;&nbsp; ".join(links))
+        self.mail_attachments.show()
+
+    def _on_attachment_link(self, href):
+        if not href.startswith("att:"):
+            return
+        attachment_id = int(href[4:])
+        menu = QMenu(self)
+        open_action = menu.addAction("Open")
+        save_action = menu.addAction("Save as…")
+        chosen = menu.exec(QCursor.pos())
+        menu.deleteLater()
+        if chosen is open_action:
+            self.attachment_requested.emit(attachment_id, "open")
+        elif chosen is save_action:
+            self.attachment_requested.emit(attachment_id, "save")
+
+    def ask_save_path(self, filename):
+        """Asks where to save an attachment. Returns the path, or "" if cancelled."""
+        start = os.path.join(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation), filename)
+        path, _filter = QFileDialog.getSaveFileName(self, "Save attachment", start)
+        return path
+
+    def open_file(self, path):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def show_email(self, email, attachments=(), inline=()):
+        """attachments: details of the mail's files; inline: images (with data) drawn inside the HTML."""
         def field(label, value):
             return (f'<span style="color:{theme.TEXT_MUTED};">{label}</span>&nbsp; '
                     f'<span style="color:{theme.TEXT};">{_html.escape(value)}</span>')
@@ -540,8 +597,12 @@ class MainWindow(QMainWindow):
         self.forward_action.setEnabled(True)
         self.mail_header.show()
 
+        self._show_attachments(attachments)
+
         if email.body_html and not too_big:
-            page_html = wrap_mail_html(email.body_html)
+            page_html = wrap_mail_html(inline_images(email.body_html, inline))
+            if too_big_for_html(page_html):
+                page_html = wrap_mail_html(email.body_html)  # Too big with the images: show without
         else:
             page_html = plain_text_html(email.body)
         self.mail_view.setHtml(page_html, QUrl("about:blank"))

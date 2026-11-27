@@ -1,12 +1,14 @@
 from imapclient import IMAPClient
 from imapclient.imapclient import SENT
 import email
+import mimetypes
 import re
 from email.policy import default
 import ssl
 import truststore
-from SQL.database import save_email, get_latest_email, get_credentials, mark_on_server
+from SQL.database import save_email, get_credentials, known_message_ids, mark_on_server
 from email.utils import parsedate_to_datetime
+from models.attachment import safe_filename
 
 
 def _ssl_context():
@@ -19,6 +21,38 @@ def verify_login(user, password, host_imap):
   with IMAPClient(host_imap, ssl=True, ssl_context=_ssl_context(), timeout=10) as client:
     client.login(user, password)
   return True
+
+
+def _attachments(msg, body_parts, body_html):
+  """
+  The files attached to a message: every leaf part except the body we show.
+  Walks the whole tree, since inline images usually sit deep inside (mixed > alternative > related).
+  Images the HTML shows through "cid:" are marked inline, so they are drawn inside the mail
+  instead of being listed as files.
+  """
+  html_lower = (body_html or "").lower()
+  result = []
+  for part in msg.walk():
+    if part.is_multipart() or any(part is body for body in body_parts):
+      continue
+    filename = part.get_filename()
+    content_type = part.get_content_type()
+    if not filename and content_type in ("text/plain", "text/html") and part.get_content_disposition() != "attachment":
+      continue  # Another version of the body text, not a file
+    data = part.get_payload(decode=True) or b""
+    content_id = str(part.get("Content-ID", "")).strip().strip("<>")
+    if not filename:
+      ext = mimetypes.guess_extension(content_type) or ""
+      filename = f"attachment-{len(result) + 1}{ext}"
+    inline = bool(content_id) and f"cid:{content_id.lower()}" in html_lower
+    result.append({
+        "filename": safe_filename(str(filename)),  # Never trust a name from the sender
+        "content_type": content_type,
+        "content_id": content_id,
+        "inline": inline,
+        "data": data,
+    })
+  return result
 
 
 def _parse_message(raw_bytes, msg_id, db_folder, email_sent):
@@ -59,7 +93,21 @@ def _parse_message(raw_bytes, msg_id, db_folder, email_sent):
       "body_html": body_html,
       "folder": db_folder,
       "email_sent": email_sent,
+      "attachments": _attachments(msg, (plain_part, html_part), body_html),
   }
+
+
+HEADER_FETCH = "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]"
+DOWNLOAD_BATCH = 10  # Full messages fetched per request, so big attachments don't pile up in memory
+
+
+def _message_id_from_header(fetched, uid):
+  """The Message-ID from a header-only fetch; falls back to the UID like _parse_message does."""
+  for key, value in fetched.items():
+    if isinstance(key, bytes) and key.startswith(b"BODY[") and isinstance(value, bytes):
+      header = email.message_from_bytes(value, policy=default)
+      return str(header.get("Message-ID", str(uid))).strip().strip("<>")
+  return str(uid)
 
 
 def _sync_folder(client, imap_folder, db_folder, email_sent, role):
@@ -72,31 +120,35 @@ def _sync_folder(client, imap_folder, db_folder, email_sent, role):
   msg_ids = client.search(["ALL"])
   if not msg_ids:
     return 0
-
-  latest_email = get_latest_email(db_folder)
-  latest_message_id = latest_email.get("message_id") if latest_email else None
-  if latest_email and not latest_email.get("server_folder"):
-    # The newest local mail is one we sent that isn't linked to the server yet.
-    # Go through the whole batch so every such mail gets linked.
-    latest_message_id = None
-
   recent_ids = msg_ids[-50:]
-  response = client.fetch(recent_ids, ["RFC822"])
+
+  # Step 1: only the Message-ID headers (a few bytes each). PEEK so nothing is marked as read.
+  headers = client.fetch(recent_ids, [HEADER_FETCH])
+  message_ids = {uid: _message_id_from_header(headers.get(uid, {}), uid) for uid in recent_ids}
+  known = known_message_ids(message_ids.values())
+
+  # Step 2: download the full message (with attachments) only for mail we don't have yet
+  new_uids = []
+  for uid in recent_ids:
+    if message_ids[uid] in known:
+      # Already stored, e.g. a mail we sent ourselves: link it to its copy on the server
+      mark_on_server(message_ids[uid], role)
+    else:
+      new_uids.append(uid)
 
   new_saved = 0
-  for msg_id in reversed(recent_ids):
-    parsed_mail = _parse_message(response[msg_id][b"RFC822"], msg_id, db_folder, email_sent)
-    parsed_mail["server_folder"] = role
-
-    # Stop once we reach the newest mail we already have.
-    if latest_message_id and parsed_mail["message_id"] == latest_message_id:
-      break
-
-    if save_email(parsed_mail):
-      new_saved += 1
-    else:
-      # Already stored, e.g. a mail we sent ourselves: link it to its copy on the server
-      mark_on_server(parsed_mail["message_id"], role)
+  for start in range(0, len(new_uids), DOWNLOAD_BATCH):
+    batch = new_uids[start:start + DOWNLOAD_BATCH]
+    response = client.fetch(batch, ["RFC822"])
+    for uid in batch:
+      if uid not in response:
+        continue  # Deleted on the server in the meantime
+      parsed_mail = _parse_message(response[uid][b"RFC822"], uid, db_folder, email_sent)
+      parsed_mail["server_folder"] = role
+      if save_email(parsed_mail):
+        new_saved += 1
+      else:
+        mark_on_server(parsed_mail["message_id"], role)
 
   return new_saved
 

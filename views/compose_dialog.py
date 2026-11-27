@@ -1,11 +1,16 @@
 """Window for writing a new message. Sending is handled by ComposeController."""
 
-from PySide6.QtCore import Qt, Signal
+import os
+
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
-from PySide6.QtWidgets import QDialog, QMessageBox
+from PySide6.QtWidgets import (
+    QAbstractItemView, QDialog, QFileDialog, QHBoxLayout, QListWidget, QListWidgetItem, QMessageBox,
+    QPushButton, QVBoxLayout,
+)
 
 from views import theme
-from views.formatting import set_property
+from views.formatting import human_size, set_property
 from views.ui_sendWindow import Ui_Dialog
 
 
@@ -47,9 +52,122 @@ class ComposeDialog(QDialog):
         for keys in ("Ctrl+Return", "Ctrl+Enter"):
             QShortcut(QKeySequence(keys), self, activated=self._emit_send)
 
+        self.setup_attachments()
+
         self._prefilled = False
         self._initial_headers = ("", "", "", "")
         self._initial_body = ""
+        self._initial_attachments = 0
+
+    # --- Attachments -------------------------------------------------------
+    def setup_attachments(self):
+        """Attach button, list of attached files and Remove, below the message body."""
+        self.attach_button = QPushButton("Attach files…")
+        self.attach_button.setIcon(theme.icon("attachment"))
+        self.attach_button.setToolTip("Attach files (you can also drop files on the message)")
+        self.attach_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.attach_button.setAutoDefault(False)
+        self.attach_button.clicked.connect(self.choose_files)
+
+        self.remove_attachment_button = QPushButton("Remove")
+        self.remove_attachment_button.setAutoDefault(False)
+        self.remove_attachment_button.setEnabled(False)
+        self.remove_attachment_button.clicked.connect(self.remove_selected_attachments)
+
+        self.attachment_list = QListWidget()
+        self.attachment_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.attachment_list.setMaximumHeight(96)
+        self.attachment_list.hide()
+        self.attachment_list.itemSelectionChanged.connect(
+            lambda: self.remove_attachment_button.setEnabled(bool(self.attachment_list.selectedItems())))
+        QShortcut(QKeySequence.StandardKey.Delete, self.attachment_list, activated=self.remove_selected_attachments,
+                  context=Qt.ShortcutContext.WidgetShortcut)
+
+        buttons = QVBoxLayout()
+        buttons.setSpacing(6)
+        buttons.addWidget(self.attach_button)
+        buttons.addWidget(self.remove_attachment_button)
+        buttons.addStretch()
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(self.attachment_list, 1)
+        row.addLayout(buttons)
+        self.remove_attachment_button.hide()
+        self.ui.gridLayout.addLayout(row, 9, 0, 1, 2)
+
+        # Files dropped on the message body are attached instead of pasted as a path
+        self.setAcceptDrops(True)
+        self.body_field.installEventFilter(self)
+        self.body_field.viewport().installEventFilter(self)
+
+    def choose_files(self):
+        paths, _filter = QFileDialog.getOpenFileNames(self, "Attach files")
+        self.add_attachment_files(paths)
+
+    def add_attachment_files(self, paths):
+        """Attaches files from disk; they are read when the message is sent."""
+        for path in paths:
+            if os.path.isfile(path):
+                self._add_attachment_item(os.path.basename(path), os.path.getsize(path), {"path": path})
+
+    def add_attachment_data(self, attachments):
+        """Attaches files that are already in memory (e.g. the original's files when forwarding)."""
+        for att in attachments:
+            payload = {"filename": att["filename"], "data": att["data"], "content_type": att.get("content_type", "")}
+            self._add_attachment_item(att["filename"], len(att["data"]), payload)
+
+    def _add_attachment_item(self, name, size, payload):
+        item = QListWidgetItem(theme.icon("attachment"), f"{name}   ({human_size(size)})")
+        item.setData(Qt.ItemDataRole.UserRole, (payload, size))
+        item.setToolTip(payload.get("path", name))
+        self.attachment_list.addItem(item)
+        self._update_attachment_list()
+
+    def remove_selected_attachments(self):
+        for item in self.attachment_list.selectedItems():
+            self.attachment_list.takeItem(self.attachment_list.row(item))
+        self._update_attachment_list()
+
+    def _update_attachment_list(self):
+        has_any = self.attachment_list.count() > 0
+        self.attachment_list.setVisible(has_any)
+        self.remove_attachment_button.setVisible(has_any)
+
+    def attachments(self):
+        """[{'path': ...} or {'filename', 'data', 'content_type'}] in the order shown."""
+        return [self.attachment_list.item(i).data(Qt.ItemDataRole.UserRole)[0]
+                for i in range(self.attachment_list.count())]
+
+    def attachments_size(self):
+        return sum(self.attachment_list.item(i).data(Qt.ItemDataRole.UserRole)[1]
+                   for i in range(self.attachment_list.count()))
+
+    @staticmethod
+    def _dropped_files(event):
+        mime = event.mimeData()
+        if not mime.hasUrls():
+            return []
+        return [url.toLocalFile() for url in mime.urls() if url.isLocalFile() and os.path.isfile(url.toLocalFile())]
+
+    def dragEnterEvent(self, event):
+        if self._dropped_files(event):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        files = self._dropped_files(event)
+        if files:
+            self.add_attachment_files(files)
+            event.acceptProposedAction()
+
+    def eventFilter(self, obj, event):
+        if obj in (self.body_field, self.body_field.viewport()) and event.type() in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
+            files = self._dropped_files(event)
+            if files:
+                if event.type() == QEvent.Type.Drop:
+                    self.add_attachment_files(files)
+                event.acceptProposedAction()
+                return True
+        return super().eventFilter(obj, event)
 
     def prefill(self, to="", subject="", body="", cc="", bcc="", title="Reply"):
         """Pre-populates fields for a reply and places the cursor above the quote."""
@@ -60,6 +178,7 @@ class ComposeDialog(QDialog):
         self.subject_field.setText(subject)
         self.body_field.setPlainText(body)
         self._prefilled = True
+        self._initial_attachments = self.attachment_list.count()
         self._initial_headers = self._current_headers()
         self._initial_body = self.body_field.toPlainText()
 
@@ -70,6 +189,10 @@ class ComposeDialog(QDialog):
             self.body_field.setFocus()
         else:
             self.to_field.setFocus()
+
+    def prefill_done(self):
+        """Call after adding pre-filled attachments, so they don't count as the user's changes."""
+        self._initial_attachments = self.attachment_list.count()
 
     def _current_headers(self):
         return (
@@ -100,6 +223,12 @@ class ComposeDialog(QDialog):
             QMessageBox.StandardButton.No,
         ) == QMessageBox.StandardButton.Yes
 
+    def warn_too_big(self, total, limit):
+        QMessageBox.warning(
+            self, "Attachments too large",
+            f"The attachments add up to {human_size(total)}. Most mail servers only accept up to "
+            f"{human_size(limit)} per message. Remove some files and try again.")
+
     def show_error(self, message):
         QMessageBox.critical(self, "Could not send message", message)
 
@@ -113,8 +242,10 @@ class ComposeDialog(QDialog):
             return (
                 self._current_headers() != self._initial_headers
                 or self.body_field.toPlainText() != self._initial_body
+                or self.attachment_list.count() != self._initial_attachments
             )
-        return any(self._current_headers()) or bool(self.body_field.toPlainText().strip())
+        return (any(self._current_headers()) or bool(self.body_field.toPlainText().strip())
+                or self.attachment_list.count() > 0)
 
     def confirm_discard(self):
         if not self.has_draft():

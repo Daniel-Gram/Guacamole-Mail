@@ -10,9 +10,19 @@ class ComposeController(QObject):
     queued = Signal()     # A message was saved to the outbox
     closed = Signal()     # The window is gone (sent or discarded)
 
-    def __init__(self, parent_window=None):
+    def __init__(self, parent_window=None, reply_to=None):
         super().__init__(parent_window)
+        self.in_reply_to = ""
         self.view = ComposeDialog(parent_window)
+        if reply_to:
+            self.in_reply_to = reply_to.get("in_reply_to", "")
+            self.view.prefill(
+                to=reply_to.get("to", ""),
+                subject=reply_to.get("subject", ""),
+                body=reply_to.get("body", ""),
+                cc=reply_to.get("cc", ""),
+                title=reply_to.get("title", "Reply"),
+            )
         self.view.send_requested.connect(self.send)
         self.view.finished.connect(self._on_finished)
 
@@ -38,7 +48,7 @@ class ComposeController(QObject):
         self.view.set_busy(True)
         try:
             # Saved to the outbox; the background thread sends it (works offline too)
-            if not queue_mail(recipient, subject, body, cc, bcc):
+            if not queue_mail(recipient, subject, body, cc, bcc, in_reply_to=self.in_reply_to):
                 raise RuntimeError("The message could not be saved to the outbox.")
         except Exception as exc:
             self.view.show_error(str(exc))

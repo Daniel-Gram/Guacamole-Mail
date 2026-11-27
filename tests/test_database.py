@@ -70,7 +70,8 @@ def test_queue_mail_creates_outbox_entry():
         recipient="recipient@test.dk",
         subject="Outgoing test",
         body="Hello world",
-        cc="cc@test.dk"
+        cc="cc@test.dk",
+        in_reply_to="<orig-id@test.dk>",
     )
     assert success is True
 
@@ -79,6 +80,7 @@ def test_queue_mail_creates_outbox_entry():
     assert outbox[0]["recipient"] == "recipient@test.dk"
     assert outbox[0]["folder"] == "Outbox"
     assert outbox[0]["email_sent"] == 0
+    assert outbox[0]["in_reply_to"] == "orig-id@test.dk"
 
 
 def test_get_latest_email_per_folder():

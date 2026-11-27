@@ -1,7 +1,7 @@
 """Window for writing a new message. Sending is handled by ComposeController."""
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import QDialog, QMessageBox
 
 from views import theme
@@ -47,6 +47,35 @@ class ComposeDialog(QDialog):
         for keys in ("Ctrl+Return", "Ctrl+Enter"):
             QShortcut(QKeySequence(keys), self, activated=self._emit_send)
 
+        self._prefilled = False
+        self._initial_headers = ("", "", "", "")
+        self._initial_body = ""
+
+    def prefill(self, to="", subject="", body="", cc="", bcc="", title="Reply"):
+        """Pre-populates fields for a reply and places the cursor above the quote."""
+        self.setWindowTitle(title)
+        self.to_field.setText(to)
+        self.cc_field.setText(cc)
+        self.bcc_field.setText(bcc)
+        self.subject_field.setText(subject)
+        self.body_field.setPlainText(body)
+        self._prefilled = True
+        self._initial_headers = self._current_headers()
+        self._initial_body = self.body_field.toPlainText()
+
+        cursor = self.body_field.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.Start)
+        self.body_field.setTextCursor(cursor)
+        self.body_field.setFocus()
+
+    def _current_headers(self):
+        return (
+            self.to_field.text().strip(),
+            self.cc_field.text().strip(),
+            self.bcc_field.text().strip(),
+            self.subject_field.text().strip(),
+        )
+
     def _emit_send(self):
         self.send_requested.emit(
             self.to_field.text().strip(),
@@ -76,10 +105,13 @@ class ComposeDialog(QDialog):
 
     # --- Draft handling ----------------------------------------------------
     def has_draft(self):
-        # True if anything has been typed into the window
-        return any(field.text().strip() for field in (
-            self.to_field, self.cc_field, self.bcc_field, self.subject_field
-        )) or bool(self.body_field.toPlainText().strip())
+        # True if the user actually wrote or changed something
+        if self._prefilled:
+            return (
+                self._current_headers() != self._initial_headers
+                or self.body_field.toPlainText() != self._initial_body
+            )
+        return any(self._current_headers()) or bool(self.body_field.toPlainText().strip())
 
     def confirm_discard(self):
         if not self.has_draft():

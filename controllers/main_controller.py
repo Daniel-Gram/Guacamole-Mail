@@ -27,6 +27,7 @@ class MainController(QObject):
         self.view.search_changed.connect(self.search)
         self.view.selection_changed.connect(self.show_selected_email)
         self.view.compose_requested.connect(self.open_compose)
+        self.view.reply_requested.connect(self.open_reply)
         self.view.refresh_requested.connect(self.refresh_now)
         self.view.logout_requested.connect(self.logout)
         self.view.close_requested.connect(self.request_close)
@@ -118,6 +119,26 @@ class MainController(QObject):
             self.compose = ComposeController(self.view)
             self.compose.queued.connect(self.on_mail_queued)
             self.compose.closed.connect(self.on_compose_closed)
+        self.compose.show()
+
+    def open_reply(self, reply_all=False):
+        visible = self.mailbox.visible()
+        row = self.view.selected_row()
+        if row is None or not 0 <= row < len(visible):
+            return
+        email = visible[row]
+
+        if self.compose is not None:
+            if not self.compose.confirm_discard():
+                return
+            self.compose.close()
+
+        draft = email.reply_draft(reply_all=reply_all, current_user=account.current_user() or "")
+        prefix = "Reply all" if reply_all else "Reply"
+        draft["title"] = f"{prefix}: {email.subject}" if email.subject else prefix
+        self.compose = ComposeController(self.view, reply_to=draft)
+        self.compose.queued.connect(self.on_mail_queued)
+        self.compose.closed.connect(self.on_compose_closed)
         self.compose.show()
 
     def on_compose_closed(self):

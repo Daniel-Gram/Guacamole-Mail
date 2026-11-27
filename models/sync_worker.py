@@ -53,6 +53,7 @@ class MailWorker(QThread):
                         mail["recipient"], mail["subject"], mail["body"],
                         mail.get("cc", ""), mail.get("bcc", ""),
                         mail.get("message_id") or "",
+                        mail.get("in_reply_to") or "",
                     ):
                         mark_sent_mails(mail["id"])
                 self.publish_saved_emails()

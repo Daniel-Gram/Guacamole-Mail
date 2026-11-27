@@ -60,6 +60,56 @@ def test_matches_is_case_insensitive_and_searches_body():
     assert not email.matches("invoice")
 
 
+def test_reply_draft_prefixes_subject_once_and_quotes_body():
+    email = make_email(
+        1,
+        sender="Alice <alice@test.com>",
+        recipient="bob@test.com",
+        subject="Project update",
+        date="2026-11-11 19:18:00",
+        body="Line 1\n\nLine 2",
+        message_id="<orig-123@test.com>",
+    )
+    draft = email.reply_draft()
+    assert draft["to"] == "Alice <alice@test.com>"
+    assert draft["cc"] == ""
+    assert draft["subject"] == "Re: Project update"
+    assert draft["in_reply_to"] == "orig-123@test.com"
+    assert draft["body"] == (
+        "\n\nOn Wed, Nov 11, 2026 at 19:18, Alice <alice@test.com> wrote:\n"
+        "> Line 1\n>\n> Line 2"
+    )
+
+    re_email = make_email(2, subject="re: Already a reply")
+    assert re_email.reply_draft()["subject"] == "re: Already a reply"
+
+
+def test_reply_draft_outgoing_uses_recipient():
+    sent_mail = make_email(
+        1,
+        folder="Outbox",
+        sender="me@test.com",
+        recipient="client@test.com",
+        subject="Invoice",
+    )
+    draft = sent_mail.reply_draft()
+    assert draft["to"] == "client@test.com"
+    assert draft["subject"] == "Re: Invoice"
+
+
+def test_reply_all_deduplicates_and_excludes_self_and_primary_recipient():
+    email = make_email(
+        1,
+        sender="Alice <alice@test.com>",
+        recipient="Bob <bob@test.com>, Carol <carol@test.com>",
+        cc="alice@test.com, Dave <dave@test.com>, carol@test.com",
+        subject="Team sync",
+    )
+    draft = email.reply_draft(reply_all=True, current_user="bob@test.com")
+    assert draft["to"] == "Alice <alice@test.com>"
+    assert draft["cc"] == "Carol <carol@test.com>, Dave <dave@test.com>"
+
+
 # --- Mailbox -----------------------------------------------------------------
 def test_mailbox_filters_by_folder_and_query():
     box = Mailbox()

@@ -18,6 +18,7 @@ def init_db():
             CREATE TABLE IF NOT EXISTS emails (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 message_id TEXT UNIQUE,
+                in_reply_to TEXT DEFAULT '',
                 sender TEXT,
                 recipient TEXT,
                 cc TEXT DEFAULT '',
@@ -33,7 +34,13 @@ def init_db():
             )
         """)
         # Migration: add columns that are missing in an older database
-        for col in ("cc TEXT DEFAULT ''", "bcc TEXT DEFAULT ''", "body_html TEXT DEFAULT ''", "email_sent BOOL DEFAULT 0"):
+        for col in (
+            "in_reply_to TEXT DEFAULT ''",
+            "cc TEXT DEFAULT ''",
+            "bcc TEXT DEFAULT ''",
+            "body_html TEXT DEFAULT ''",
+            "email_sent BOOL DEFAULT 0",
+        ):
             try:
                 conn.execute(f"ALTER TABLE emails ADD COLUMN {col}")
             except sqlite3.OperationalError:
@@ -60,10 +67,11 @@ def save_email(email_data: Dict[str, Any]) -> bool:
     """
     with get_db() as conn:
         cur = conn.execute("""
-            INSERT OR IGNORE INTO emails (message_id, sender, recipient, cc, bcc, subject, date_str, body, body_html, folder, mark_read, email_sent)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT OR IGNORE INTO emails (message_id, in_reply_to, sender, recipient, cc, bcc, subject, date_str, body, body_html, folder, mark_read, email_sent)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             email_data.get("message_id"),
+            email_data.get("in_reply_to", ""),
             email_data.get("from"),
             email_data.get("to"),
             email_data.get("cc", ""),

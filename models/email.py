@@ -2,7 +2,17 @@
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
+from email.utils import formataddr, getaddresses, parseaddr
 from typing import Any, Mapping
+
+
+def _format_quote_date(raw: str) -> str:
+    try:
+        when = datetime.strptime(raw, "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        return raw or ""
+    return f"{when:%a, %b} {when.day}, {when:%Y at %H:%M}"
 
 
 @dataclass
@@ -19,6 +29,8 @@ class Email:
     body_html: str
     read: bool
     sent: bool
+    message_id: str = ""
+    in_reply_to: str = ""
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "Email":
@@ -36,6 +48,8 @@ class Email:
             body_html=row.get("body_html") or "",
             read=bool(row.get("mark_read")),
             sent=bool(row.get("email_sent")),
+            message_id=row.get("message_id") or "",
+            in_reply_to=row.get("in_reply_to") or "",
         )
 
     @property
@@ -64,3 +78,47 @@ class Email:
             return True
         haystack = "\n".join((self.sender, self.recipient, self.subject, self.date, self.body))
         return query in haystack.casefold()
+
+    def reply_draft(self, reply_all: bool = False, current_user: str = "") -> dict[str, str]:
+        """Builds pre-filled fields (to, cc, subject, body, in_reply_to) for a reply."""
+        to = self.correspondent.strip()
+
+        cc = ""
+        if reply_all:
+            to_addrs = {addr.casefold() for _name, addr in getaddresses([to]) if addr}
+            own_addr = (parseaddr(current_user)[1] or current_user).strip().casefold()
+            seen = set(to_addrs)
+            if own_addr:
+                seen.add(own_addr)
+
+            extra = []
+            for name, addr in getaddresses([self.recipient, self.cc]):
+                key = addr.strip().casefold()
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                extra.append(formataddr((name, addr)) if name else addr)
+            cc = ", ".join(extra)
+
+        subj = self.subject.strip()
+        if not subj:
+            reply_subject = ""
+        elif re.match(r"^re(\[\d+\])?:", subj, re.IGNORECASE):
+            reply_subject = subj
+        else:
+            reply_subject = f"Re: {subj}"
+
+        plain = self.body or re.sub(r"<[^>]+>", "", self.body_html).strip()
+        when = _format_quote_date(self.date)
+        who = self.sender or to
+        attribution = f"On {when}, {who} wrote:" if when else f"{who} wrote:"
+        quoted = "\n".join(f"> {line}" if line else ">" for line in plain.splitlines())
+        body = f"\n\n{attribution}\n{quoted}" if quoted else f"\n\n{attribution}"
+
+        return {
+            "to": to,
+            "cc": cc,
+            "subject": reply_subject,
+            "body": body,
+            "in_reply_to": self.message_id.strip("<>"),
+        }

@@ -5,6 +5,7 @@ does through signals; it never touches the database or the network.
 """
 
 import html as _html
+from email.utils import getaddresses
 
 from PySide6.QtCore import QSettings, Qt, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QKeySequence, QShortcut
@@ -47,6 +48,7 @@ class MainWindow(QMainWindow):
     search_changed = Signal(str)
     selection_changed = Signal()
     compose_requested = Signal()
+    reply_requested = Signal(bool)
     refresh_requested = Signal()
     logout_requested = Signal()
     close_requested = Signal()
@@ -186,12 +188,30 @@ class MainWindow(QMainWindow):
         self.mail_subject.setObjectName("mailSubject")
         self.mail_subject.setWordWrap(True)
         self.mail_subject.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+
+        self.reply_button = QPushButton("Reply")
+        self.reply_button.setIcon(theme.icon("reply", theme.TEXT))
+        self.reply_button.setToolTip("Reply (Ctrl+Shift+R)")
+        self.reply_button.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        self.reply_all_button = QPushButton("Reply all")
+        self.reply_all_button.setIcon(theme.icon("reply_all", theme.TEXT))
+        self.reply_all_button.setToolTip("Reply all (Ctrl+Alt+R)")
+        self.reply_all_button.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        subject_row = QHBoxLayout()
+        subject_row.setContentsMargins(0, 0, 0, 0)
+        subject_row.setSpacing(8)
+        subject_row.addWidget(self.mail_subject, 1)
+        subject_row.addWidget(self.reply_button, 0, Qt.AlignmentFlag.AlignTop)
+        subject_row.addWidget(self.reply_all_button, 0, Qt.AlignmentFlag.AlignTop)
+
         self.mail_meta = QLabel()
         self.mail_meta.setObjectName("mailMeta")
         self.mail_meta.setWordWrap(True)
         self.mail_meta.setTextFormat(Qt.TextFormat.RichText)
         self.mail_meta.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        header_layout.addWidget(self.mail_subject)
+        header_layout.addLayout(subject_row)
         header_layout.addWidget(self.mail_meta)
         self.mail_header.hide()
 
@@ -246,6 +266,12 @@ class MainWindow(QMainWindow):
         file_menu = self.ui.menuFile
         self.compose_action = QAction(theme.icon("compose"), "New message", self)
         self.compose_action.setShortcut(QKeySequence.StandardKey.New)
+        self.reply_action = QAction(theme.icon("reply"), "Reply", self)
+        self.reply_action.setShortcut(QKeySequence("Ctrl+Shift+R"))
+        self.reply_action.setEnabled(False)
+        self.reply_all_action = QAction(theme.icon("reply_all"), "Reply all", self)
+        self.reply_all_action.setShortcut(QKeySequence("Ctrl+Alt+R"))
+        self.reply_all_action.setEnabled(False)
         self.refresh_action = QAction(theme.icon("refresh"), "Check for new mail", self)
         self.refresh_action.setShortcuts([QKeySequence("F5"), QKeySequence("Ctrl+R")])
         self.ui.actionLogout.setText("Log out")
@@ -262,6 +288,8 @@ class MainWindow(QMainWindow):
         )
 
         file_menu.addAction(self.compose_action)
+        file_menu.addAction(self.reply_action)
+        file_menu.addAction(self.reply_all_action)
         file_menu.addAction(self.refresh_action)
         file_menu.addSeparator()
         file_menu.addAction(self.animation_action)
@@ -286,6 +314,10 @@ class MainWindow(QMainWindow):
             button.clicked.connect(lambda _checked=False, f=folder: self.folder_selected.emit(f))
         self.ui.SendMail.clicked.connect(self.compose_requested)
         self.compose_action.triggered.connect(self.compose_requested)
+        self.reply_button.clicked.connect(lambda: self.reply_requested.emit(False))
+        self.reply_all_button.clicked.connect(lambda: self.reply_requested.emit(True))
+        self.reply_action.triggered.connect(lambda: self.reply_requested.emit(False))
+        self.reply_all_action.triggered.connect(lambda: self.reply_requested.emit(True))
         self.refresh_action.triggered.connect(self.refresh_requested)
         self.ui.actionLogout.triggered.connect(self.logout_requested)
         self.logout_button.clicked.connect(self.logout_requested)
@@ -360,6 +392,8 @@ class MainWindow(QMainWindow):
     # --- Reading pane ------------------------------------------------------
     def show_empty_state(self, title, subtitle):
         self.mail_header.hide()
+        self.reply_action.setEnabled(False)
+        self.reply_all_action.setEnabled(False)
         self.mail_view.setHtml(empty_state_html(title, subtitle), QUrl("about:blank"))
 
     def show_email(self, email):
@@ -381,6 +415,14 @@ class MainWindow(QMainWindow):
 
         self.mail_subject.setText(email.subject or "(no subject)")
         self.mail_meta.setText("<br>".join(meta))
+        has_target = bool(email.correspondent.strip())
+        addrs = {addr.strip().casefold() for _n, addr in getaddresses([email.recipient, email.cc]) if addr.strip()}
+        has_extra_recipients = len(addrs) > 1 or bool(email.cc.strip())
+        self.reply_button.setEnabled(has_target)
+        self.reply_action.setEnabled(has_target)
+        self.reply_all_button.setVisible(has_extra_recipients)
+        self.reply_all_button.setEnabled(has_target and has_extra_recipients)
+        self.reply_all_action.setEnabled(has_target and has_extra_recipients)
         self.mail_header.show()
 
         if email.body_html and not too_big:
@@ -434,6 +476,8 @@ class MainWindow(QMainWindow):
     def show_shortcuts(self):
         rows = [
             ("Ctrl+N", "New message"),
+            ("Ctrl+Shift+R", "Reply"),
+            ("Ctrl+Alt+R", "Reply all"),
             ("Ctrl+Enter", "Send (in the message window)"),
             ("F5 / Ctrl+R", "Check for new mail"),
             ("Ctrl+F", "Search"),

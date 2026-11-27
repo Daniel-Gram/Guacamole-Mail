@@ -170,6 +170,21 @@ def test_mailbox_counts_unread_and_pending():
     assert box.counts() == {"Inbox": 1, "Outbox": 1, "Spam": 0, "Trash": 0}
 
 
+def test_unread_counts_only_inbox_but_shows_everywhere():
+    box = Mailbox()
+    box.set_emails([make_email(1, folder="Trash"), make_email(2, folder="Outbox")])
+    assert box.emails[0].is_unread  # Bold in the Trash list...
+    assert not box.emails[1].is_unread  # ...but sent mail is never unread
+    assert box.counts()["Inbox"] == 0  # ...and only the Inbox has a badge
+
+
+def test_target_folders_skip_own_folder_and_outbox():
+    box = Mailbox()
+    assert box.target_folders(make_email(1, folder="Inbox")) == ["Spam", "Trash"]
+    assert box.target_folders(make_email(2, folder="Trash")) == ["Inbox", "Spam"]
+    assert box.target_folders(make_email(3, folder="Outbox")) == ["Inbox", "Spam", "Trash"]
+
+
 def test_changing_folder_clears_selection():
     box = Mailbox()
     box.selected_id = 5

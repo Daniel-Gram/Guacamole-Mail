@@ -37,11 +37,22 @@ class Mailbox:
     def counts(self) -> Dict[str, int]:
         """Badge numbers per folder: unread inbox mail and outbox mail still waiting to be sent."""
         return {
-            "Inbox": sum(1 for e in self.emails if e.is_unread),
+            "Inbox": sum(1 for e in self.emails if e.folder == "Inbox" and e.is_unread),
             "Outbox": sum(1 for e in self.emails if e.folder == "Outbox" and not e.sent),
             "Spam": 0,
             "Trash": 0,
         }
+
+    def target_folders(self, email: Email) -> List[str]:
+        """Folders a mail can be moved or copied to: every folder except its own and the Outbox."""
+        return [f for f in FOLDERS if f not in (email.folder, "Outbox")]
+
+    def trash_count(self) -> int:
+        return sum(1 for e in self.emails if e.folder == "Trash")
+
+    def can_delete_permanently(self, email: Email) -> bool:
+        """Only mail in Trash can be deleted for good."""
+        return email.folder == "Trash"
 
     def empty_message(self) -> tuple[str, str]:
         """Title and subtitle for the reading pane when no mail is open."""

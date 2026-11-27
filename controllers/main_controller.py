@@ -8,9 +8,10 @@ from PySide6.QtWidgets import QApplication
 from controllers.compose_controller import ComposeController
 from controllers.login_controller import LoginController
 from models import account
+from models.email import Email
 from models.mailbox import FOLDERS, Mailbox
 from models.sync_worker import MailWorker
-from SQL.database import mark_read
+from SQL.database import copy_email, delete_email, empty_trash, get_saved_emails, mark_read, move_email, set_read
 from views.main_window import MainWindow
 
 
@@ -26,6 +27,9 @@ class MainController(QObject):
         self.view.folder_selected.connect(self.open_folder)
         self.view.search_changed.connect(self.search)
         self.view.selection_changed.connect(self.show_selected_email)
+        self.view.mail_menu_requested.connect(self.open_mail_menu)
+        self.view.trash_requested.connect(self.trash_selected)
+        self.view.empty_trash_requested.connect(self.empty_trash)
         self.view.compose_requested.connect(self.open_compose)
         self.view.reply_requested.connect(self.open_reply)
         self.view.forward_requested.connect(self.open_forward)
@@ -88,6 +92,7 @@ class MainController(QObject):
     def refresh_list(self):
         self.view.show_emails(self.mailbox.visible(), self.mailbox.folder, self.mailbox.selected_id)
         self.view.set_folder_counts(self.mailbox.counts())
+        self.view.set_empty_trash(self.mailbox.folder == "Trash", self.mailbox.trash_count() > 0)
         self.show_selected_email()
 
     # --- Reading pane ------------------------------------------------------
@@ -100,10 +105,12 @@ class MainController(QObject):
             return
 
         email = visible[row]
+        newly_opened = email.id != self.mailbox.selected_id
         self.mailbox.selected_id = email.id
 
-        # Opening a mail marks it as read
-        if email.is_unread:
+        # Opening a mail marks it as read. Only when it is first opened, so a mail the
+        # user marked as unread stays unread while it is still on screen.
+        if newly_opened and email.is_unread:
             try:
                 mark_read(email.id)
                 email.read = True
@@ -113,6 +120,74 @@ class MainController(QObject):
                 self.view.show_status(f"Could not mark as read: {exc}", 5000)
 
         self.view.show_email(email)
+
+    # --- Mail actions (right-click menu) ------------------------------------
+    def open_mail_menu(self, row, global_pos):
+        visible = self.mailbox.visible()
+        if not 0 <= row < len(visible):
+            return
+        email = visible[row]
+        choice = self.view.show_mail_menu(global_pos, email, self.mailbox.target_folders(email),
+                                          self.mailbox.can_delete_permanently(email))
+        if choice is None:
+            return
+        kind, value = choice
+        if kind == "read":
+            self.set_read(email, value)
+        elif kind == "move":
+            self.move(email, value)
+        elif kind == "copy":
+            self.copy(email, value)
+        elif kind == "delete":
+            self.delete(email)
+
+    def trash_selected(self):
+        visible = self.mailbox.visible()
+        row = self.view.selected_row()
+        if row is not None and 0 <= row < len(visible):
+            email = visible[row]
+            if self.mailbox.can_delete_permanently(email):
+                self.delete(email)
+            elif "Trash" in self.mailbox.target_folders(email):
+                self.move(email, "Trash")
+
+    def set_read(self, email, read):
+        self._apply(lambda: set_read(email.id, read), "Could not change the read state")
+
+    def move(self, email, folder):
+        if self._apply(lambda: move_email(email.id, folder), "Could not move the mail"):
+            self.view.show_status(f"Moved to {FOLDERS[folder]}.", 4000)
+            self.refresh_now()  # Carry out a server-side trash/restore right away
+
+    def delete(self, email):
+        if not self.view.confirm_delete(email.subject):
+            return
+        if self._apply(lambda: delete_email(email.id), "Could not delete the mail"):
+            self.view.show_status("Deleted permanently.", 4000)
+            self.refresh_now()
+
+    def copy(self, email, folder):
+        if self._apply(lambda: copy_email(email.id, folder), "Could not copy the mail"):
+            self.view.show_status(f"Copied to {FOLDERS[folder]}.", 4000)
+
+    def empty_trash(self):
+        count = self.mailbox.trash_count()
+        if not count or not self.view.confirm_empty_trash(count):
+            return
+        if self._apply(empty_trash, "Could not empty Trash"):
+            self.view.show_status(f"Trash emptied ({count} deleted).", 4000)
+            self.refresh_now()
+
+    def _apply(self, change, error_text):
+        """Runs a database change, then reloads the mail list. Returns True if it worked."""
+        try:
+            change()
+            self.mailbox.set_emails([Email.from_row(row) for row in get_saved_emails()])
+        except Exception as exc:
+            self.view.show_status(f"{error_text}: {exc}", 5000)
+            return False
+        self.refresh_list()
+        return True
 
     # --- Compose -----------------------------------------------------------
     def open_compose(self):

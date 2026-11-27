@@ -4,6 +4,7 @@ from PySide6.QtCore import QThread, Signal
 
 from mailFunctions.inbox import check_for_new_email
 from mailFunctions.outbox import send_email
+from mailFunctions.server_actions import process_pending_actions
 from models.email import Email
 from SQL.database import get_outbox_mails, get_saved_emails, mark_sent_mails
 
@@ -33,6 +34,15 @@ class MailWorker(QThread):
                 self.publish_saved_emails()
             except Exception as exc:
                 self.error.emit(f"Could not load saved mail: {exc}")
+
+            if self.isInterruptionRequested():
+                break
+            try:
+                # Deletes made in the app, carried out on the server
+                for message in process_pending_actions():
+                    self.error.emit(f"Could not delete on the server: {message}")
+            except Exception as exc:
+                self.error.emit(f"Could not delete on the server: {exc}")
 
             if self.isInterruptionRequested():
                 break

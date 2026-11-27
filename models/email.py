@@ -58,7 +58,8 @@ class Email:
 
     @property
     def is_unread(self) -> bool:
-        return self.folder == "Inbox" and not self.read
+        # Sent mail is never unread
+        return not self.is_outgoing and not self.read
 
     @property
     def correspondent(self) -> str:

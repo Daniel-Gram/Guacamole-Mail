@@ -7,11 +7,11 @@ does through signals; it never touches the database or the network.
 import html as _html
 from email.utils import getaddresses
 
-from PySide6.QtCore import QSettings, Qt, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QPoint, QSettings, Qt, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QContextMenuEvent, QDesktopServices, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QButtonGroup, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QMainWindow, QMessageBox, QPushButton, QSplitter, QTableWidgetItem, QVBoxLayout, QWidget,
+    QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -47,6 +47,9 @@ class MainWindow(QMainWindow):
     folder_selected = Signal(str)
     search_changed = Signal(str)
     selection_changed = Signal()
+    mail_menu_requested = Signal(int, QPoint)  # Row and global position of a right-click
+    trash_requested = Signal()  # Delete key in the mail list
+    empty_trash_requested = Signal()
     compose_requested = Signal()
     reply_requested = Signal(bool)
     forward_requested = Signal()
@@ -170,7 +173,17 @@ class MainWindow(QMainWindow):
         list_layout = QVBoxLayout(list_panel)
         list_layout.setContentsMargins(0, 0, 0, 0)
         list_layout.setSpacing(10)
-        list_layout.addWidget(search)
+        # "Empty Trash" sits next to the search bar and is only shown in the Trash folder
+        self.empty_trash_button = QPushButton("Empty Trash")
+        self.empty_trash_button.setIcon(theme.icon("trash", theme.TOMATO))
+        self.empty_trash_button.setToolTip("Delete everything in Trash permanently")
+        self.empty_trash_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.empty_trash_button.hide()
+        top_row = QHBoxLayout()
+        top_row.setSpacing(8)
+        top_row.addWidget(search, 1)
+        top_row.addWidget(self.empty_trash_button)
+        list_layout.addLayout(top_row)
         list_layout.addWidget(self.ui.tableWidget, 1)
 
         # Right: reading pane with header card + mail view
@@ -269,6 +282,15 @@ class MainWindow(QMainWindow):
         self.unread_icon = theme.dot_icon(theme.AVOCADO)
         self.read_icon = theme.dot_icon("transparent")
 
+        # Right-click menu on mails. The right-click itself must not select (and so open and
+        # mark as read) the mail, so the press is swallowed in eventFilter.
+        table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        table.customContextMenuRequested.connect(self._on_table_context_menu)
+        table.viewport().installEventFilter(self)
+        table.installEventFilter(self)
+        QShortcut(QKeySequence.StandardKey.Delete, table, activated=self.trash_requested.emit,
+                  context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+
     def setup_menus(self):
         file_menu = self.ui.menuFile
         self.compose_action = QAction(theme.icon("compose"), "New message", self)
@@ -336,6 +358,7 @@ class MainWindow(QMainWindow):
         self.logout_button.clicked.connect(self.logout_requested)
         self.ui.searchBar.textChanged.connect(self.search_changed)
         self.ui.tableWidget.itemSelectionChanged.connect(self.selection_changed)
+        self.empty_trash_button.clicked.connect(self.empty_trash_requested)
 
     # --- Mail list ---------------------------------------------------------
     def show_emails(self, emails, folder, selected_id=None):
@@ -380,6 +403,82 @@ class MainWindow(QMainWindow):
             if col == 2:
                 item.setForeground(QColor(theme.TEXT if unread else theme.TEXT_MUTED))
             table.setItem(row, col, item)
+
+    def eventFilter(self, obj, event):
+        table = self.ui.tableWidget
+        if (obj is table.viewport() and event.type() == QEvent.Type.MouseButtonPress
+                and event.button() == Qt.MouseButton.RightButton):
+            return True  # Keep the selection; the context menu still opens
+        if (obj is table and event.type() == QEvent.Type.ContextMenu
+                and event.reason() == QContextMenuEvent.Reason.Keyboard):
+            # Menu key: open the menu for the selected mail, next to its row
+            row = self.selected_row()
+            if row is not None:
+                rect = table.visualRect(table.model().index(row, 1))
+                self.mail_menu_requested.emit(row, table.viewport().mapToGlobal(rect.center()))
+            return True
+        return super().eventFilter(obj, event)
+
+    def _on_table_context_menu(self, pos):
+        table = self.ui.tableWidget
+        index = table.indexAt(pos)
+        if index.isValid():
+            self.mail_menu_requested.emit(index.row(), table.viewport().mapToGlobal(pos))
+
+    def show_mail_menu(self, global_pos, email, target_folders, can_delete=False):
+        """
+        Shows the right-click menu for one mail and returns what the user picked:
+        ("read", bool), ("move", folder), ("copy", folder), ("delete", None) or None.
+        """
+        menu = QMenu(self)
+        if not email.is_outgoing:
+            if email.read:
+                menu.addAction("Mark as unread").setData(("read", False))
+            else:
+                menu.addAction("Mark as read").setData(("read", True))
+            menu.addSeparator()
+
+        if "Trash" in target_folders:
+            trash = menu.addAction(theme.icon("trash"), "Move to Trash")
+            trash.setData(("move", "Trash"))
+            trash.setShortcut(QKeySequence.StandardKey.Delete)  # Only shown as a hint here
+        if can_delete:
+            delete = menu.addAction(theme.icon("trash", theme.TOMATO), "Delete permanently…")
+            delete.setData(("delete", None))
+            delete.setShortcut(QKeySequence.StandardKey.Delete)
+        for title, kind in (("Move to", "move"), ("Copy to", "copy")):
+            submenu = menu.addMenu(title)
+            for folder in target_folders:
+                icon_name = self.folder_buttons[folder][1]
+                submenu.addAction(theme.icon(icon_name), self.folder_labels[folder]).setData((kind, folder))
+            submenu.setEnabled(bool(target_folders))
+
+        chosen = menu.exec(global_pos)
+        menu.deleteLater()
+        return chosen.data() if chosen is not None else None
+
+    def set_empty_trash(self, visible, enabled):
+        self.empty_trash_button.setVisible(visible)
+        self.empty_trash_button.setEnabled(enabled)
+
+    def confirm_empty_trash(self, count):
+        noun = "message" if count == 1 else "messages"
+        box = QMessageBox(QMessageBox.Icon.Warning, "Empty Trash",
+                          f"Permanently delete all {count} {noun} in Trash?\n\n"
+                          "They are also deleted from your mail server and can't be recovered.",
+                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, self)
+        box.button(QMessageBox.StandardButton.Yes).setText("Empty Trash")
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        return box.exec() == QMessageBox.StandardButton.Yes
+
+    def confirm_delete(self, subject):
+        box = QMessageBox(QMessageBox.Icon.Warning, "Delete permanently",
+                          f"Delete \u201c{subject or '(no subject)'}\u201d permanently?\n\n"
+                          "This also deletes it from your mail server and can't be undone.",
+                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, self)
+        box.setTextFormat(Qt.TextFormat.PlainText)  # The subject is not HTML
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        return box.exec() == QMessageBox.StandardButton.Yes
 
     def selected_row(self):
         """Index of the selected row, or None."""
@@ -499,6 +598,8 @@ class MainWindow(QMainWindow):
             ("F5 / Ctrl+R", "Check for new mail"),
             ("Ctrl+F", "Search"),
             ("↑ / ↓", "Move through the mail list"),
+            ("Delete", "Move the selected mail to Trash (in Trash: delete permanently)"),
+            ("Right-click", "Mark as unread, move or copy a mail"),
             ("Ctrl+Q", "Quit"),
         ]
         table = "".join(f"<tr><td><b>{k}</b></td><td style='padding-left:16px'>{v}</td></tr>" for k, v in rows)

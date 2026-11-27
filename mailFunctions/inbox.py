@@ -4,12 +4,8 @@ import email
 import re
 from email.policy import default
 import ssl
-from SQL.database import init_db, save_email, get_latest_email, get_credentials
+from SQL.database import save_email, get_latest_email, get_credentials
 from email.utils import parsedate_to_datetime
-
-
-# Initialize the database to ensure tables exist
-init_db()
 
 
 def _ssl_context():

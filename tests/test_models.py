@@ -1,0 +1,150 @@
+"""Tests for the model layer and the pure view helpers (no Qt widgets needed)."""
+
+import imaplib
+from datetime import datetime
+
+import pytest
+
+from SQL import database
+from models import account
+from models.email import Email
+from models.mailbox import Mailbox
+from models.providers import suggest_servers
+from views.formatting import friendly_date, full_date
+
+
+@pytest.fixture(autouse=True)
+def setup_test_db(tmp_path, monkeypatch):
+    """Fresh temporary database per test, so SQL/mails.db is not touched."""
+    monkeypatch.setattr(database, "DB_PATH", str(tmp_path / "test_mails.db"))
+    database.init_db()
+
+
+def make_email(id, folder="Inbox", read=False, sent=False, **fields):
+    data = dict(sender="Alice <alice@test.com>", recipient="bob@test.com", cc="", bcc="",
+                subject="Hello", date="2026-11-20 12:00:00", body="Body text", body_html="")
+    data.update(fields)
+    return Email(id=id, folder=folder, read=read, sent=sent, **data)
+
+
+# --- Email -------------------------------------------------------------------
+def test_email_from_row_turns_null_columns_into_empty_strings():
+    row = {"id": 7, "folder": "Inbox", "sender": None, "recipient": None, "cc": None, "bcc": None,
+           "subject": None, "date_str": None, "body": None, "body_html": None,
+           "mark_read": 1, "email_sent": 0}
+    email = Email.from_row(row)
+    assert email.id == 7
+    assert email.sender == "" and email.subject == "" and email.body_html == ""
+    assert email.read is True and email.sent is False
+
+
+def test_email_from_database_row():
+    database.save_email({"message_id": "m1", "from": "a@test.com", "to": "b@test.com",
+                         "subject": "Hi", "date": "2026-11-20 12:00:00", "body": "x", "folder": "Inbox"})
+    email = Email.from_row(database.get_saved_emails()[0])
+    assert (email.sender, email.subject, email.date, email.read) == ("a@test.com", "Hi", "2026-11-20 12:00:00", False)
+
+
+def test_display_name_strips_address():
+    assert make_email(1, sender='"Alice Smith" <alice@test.com>').display_name == "Alice Smith"
+    assert make_email(2, sender="plain@test.com").display_name == "plain@test.com"
+    # Sent mail shows the recipient
+    assert make_email(3, folder="Outbox", recipient="Bob <bob@test.com>").display_name == "Bob"
+
+
+def test_matches_is_case_insensitive_and_searches_body():
+    email = make_email(1, subject="Quarterly Report", body="see attached numbers")
+    assert email.matches("quarterly")
+    assert email.matches("ATTACHED")
+    assert email.matches("")
+    assert not email.matches("invoice")
+
+
+# --- Mailbox -----------------------------------------------------------------
+def test_mailbox_filters_by_folder_and_query():
+    box = Mailbox()
+    box.set_emails([
+        make_email(1, subject="Lunch"),
+        make_email(2, subject="Meeting"),
+        make_email(3, folder="Outbox", subject="Lunch reply", sent=True),
+    ])
+    assert [e.id for e in box.visible()] == [1, 2]
+
+    box.query = "lunch"
+    assert [e.id for e in box.visible()] == [1]
+
+    box.open_folder("Outbox")
+    assert [e.id for e in box.visible()] == [3]
+
+
+def test_mailbox_counts_unread_and_pending():
+    box = Mailbox()
+    box.set_emails([
+        make_email(1, read=False),
+        make_email(2, read=True),
+        make_email(3, folder="Outbox", sent=False),
+        make_email(4, folder="Outbox", sent=True),
+    ])
+    assert box.counts() == {"Inbox": 1, "Outbox": 1, "Spam": 0, "Trash": 0}
+
+
+def test_changing_folder_clears_selection():
+    box = Mailbox()
+    box.selected_id = 5
+    box.open_folder("Inbox")
+    assert box.selected_id == 5
+    box.open_folder("Outbox")
+    assert box.selected_id is None
+
+
+def test_empty_message_depends_on_state():
+    box = Mailbox()
+    assert box.empty_message()[0] == "Nothing here yet"
+    box.set_emails([make_email(1)])
+    assert box.empty_message()[0] == "Select an email to read"
+    box.query = "nothing matches this"
+    assert box.empty_message()[0] == "No matches"
+
+
+# --- Providers ---------------------------------------------------------------
+def test_suggest_servers():
+    assert suggest_servers("me@gmail.com") == ("imap.gmail.com", "smtp.gmail.com", 465)
+    assert suggest_servers("me@Foo.dk") == ("imap.foo.dk", "smtp.foo.dk", 465)
+    assert suggest_servers("me") is None
+    assert suggest_servers("me@") is None
+
+
+# --- Account -----------------------------------------------------------------
+def test_sign_in_wrong_password_gives_friendly_error(monkeypatch):
+    def fail(*_args):
+        raise imaplib.IMAP4.error("AUTHENTICATIONFAILED")
+    monkeypatch.setattr(account, "verify_login", fail)
+
+    with pytest.raises(account.LoginError, match="Wrong email or password"):
+        account.sign_in("me@test.com", "bad", "imap.test.com", "smtp.test.com", 465)
+    assert not account.is_signed_in()
+
+
+def test_sign_in_saves_credentials_and_sign_out_clears_everything(monkeypatch):
+    monkeypatch.setattr(account, "verify_login", lambda *_args: True)
+
+    account.sign_in("me@test.com", "pw", "imap.test.com", "smtp.test.com", 465)
+    assert account.current_user() == "me@test.com"
+
+    database.save_email({"message_id": "m1", "subject": "x", "folder": "Inbox"})
+    account.sign_out()
+    assert account.current_user() is None
+    assert database.get_saved_emails() == []
+
+
+# --- Formatting --------------------------------------------------------------
+def test_friendly_date():
+    now = datetime.now()
+    assert friendly_date(now.strftime("%Y-%m-%d") + " 09:05:00") == "09:05"
+    assert friendly_date("2001-03-04 10:00:00") == "2001-03-04"
+    assert friendly_date("not a date") == "not a date"
+    assert friendly_date(None) == ""
+
+
+def test_full_date():
+    assert full_date("2026-11-11 19:18:00") == "Wed, Nov 11, 2026 at 19:18"

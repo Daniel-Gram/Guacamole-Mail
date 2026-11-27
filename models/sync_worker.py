@@ -1,0 +1,66 @@
+"""Background thread that keeps the local database in sync with the mail server."""
+
+from PySide6.QtCore import QThread, Signal
+
+from mailFunctions.inbox import check_for_new_email
+from mailFunctions.outbox import send_email
+from models.email import Email
+from SQL.database import get_outbox_mails, get_saved_emails, mark_sent_mails
+
+
+class MailWorker(QThread):
+    """Loads saved mail, fetches new mail and sends the outbox, every ~8 seconds."""
+
+    emails = Signal(list)
+    error = Signal(str)
+    synced = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._refresh = False
+
+    def refresh_now(self):
+        # Skip the rest of the current wait and sync immediately
+        self._refresh = True
+
+    def publish_saved_emails(self):
+        self.emails.emit([Email.from_row(row) for row in get_saved_emails()])
+
+    def run(self):
+        while not self.isInterruptionRequested():
+            self._refresh = False
+            try:
+                self.publish_saved_emails()
+            except Exception as exc:
+                self.error.emit(f"Could not load saved mail: {exc}")
+
+            if self.isInterruptionRequested():
+                break
+            try:
+                check_for_new_email()
+                self.synced.emit()
+            except Exception as exc:
+                self.error.emit(f"Could not check for new mail: {exc}")
+
+            if self.isInterruptionRequested():
+                break
+            try:
+                # Send everything waiting in the outbox
+                for mail in get_outbox_mails():
+                    if self.isInterruptionRequested():
+                        break
+                    if send_email(
+                        mail["recipient"], mail["subject"], mail["body"],
+                        mail.get("cc", ""), mail.get("bcc", ""),
+                        mail.get("message_id") or "",
+                    ):
+                        mark_sent_mails(mail["id"])
+                self.publish_saved_emails()
+            except Exception as exc:
+                self.error.emit(f"Could not process the outbox: {exc}")
+
+            # Wait ~8 seconds, checking every 100 ms whether to stop or refresh early
+            for _ in range(80):
+                if self.isInterruptionRequested() or self._refresh:
+                    break
+                self.msleep(100)

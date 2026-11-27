@@ -1,0 +1,473 @@
+"""The main window: sidebar, mail list and reading pane.
+
+The window only shows what MainController hands it and reports what the user
+does through signals; it never touches the database or the network.
+"""
+
+import html as _html
+
+from PySide6.QtCore import QSettings, Qt, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QAbstractItemView, QButtonGroup, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QMainWindow, QMessageBox, QPushButton, QSplitter, QTableWidgetItem, QVBoxLayout, QWidget,
+)
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
+from PySide6.QtWebEngineWidgets import QWebEngineView
+
+from views import APP_NAME, APP_VERSION, theme
+from views.formatting import friendly_date, full_date, set_property
+from views.mail_html import empty_state_html, plain_text_html, too_big_for_html, wrap_mail_html
+from views.send_animation import SendAnimation
+from views.ui_mainwindow import Ui_MainWindow
+
+
+class MailPage(QWebEnginePage):
+    """Shows the mail, but opens clicked links in the system browser."""
+
+    def acceptNavigationRequest(self, url, nav_type, is_main_frame):
+        if nav_type == QWebEnginePage.NavigationType.NavigationTypeLinkClicked:
+            QDesktopServices.openUrl(url)
+            return False
+        return super().acceptNavigationRequest(url, nav_type, is_main_frame)
+
+    def javaScriptConsoleMessage(self, *_args):
+        # Mail often logs noise (e.g. blocked web fonts); keep it out of the terminal
+        pass
+
+    def createWindow(self, _type):
+        # target="_blank" links: open in the system browser instead of a new window
+        page = QWebEnginePage(self)
+        page.urlChanged.connect(lambda url: (QDesktopServices.openUrl(url), page.deleteLater()))
+        return page
+
+
+class MainWindow(QMainWindow):
+    folder_selected = Signal(str)
+    search_changed = Signal(str)
+    selection_changed = Signal()
+    compose_requested = Signal()
+    refresh_requested = Signal()
+    logout_requested = Signal()
+    close_requested = Signal()
+
+    def __init__(self, folder_labels):
+        super().__init__()
+        self.ui = Ui_MainWindow()
+        self.ui.setupUi(self)
+        self.folder_labels = folder_labels
+        self.send_animation = None
+        self.settings = QSettings("Guacamole", "Mail")
+        self._close_allowed = False
+
+        self.setWindowTitle(APP_NAME)
+        self.setMinimumSize(900, 560)
+        self.resize(1200, 760)
+
+        self.setup_sidebar()
+        self.setup_content()
+        self.configure_table()
+        self.setup_menus()
+        self.setup_status_bar()
+        self.connect_signals()
+
+    # --- Layout ------------------------------------------------------------
+    def setup_sidebar(self):
+        sidebar = self.ui.groupBox
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(230)
+        layout = self.ui.verticalLayout
+        while layout.count():
+            layout.takeAt(0)  # The widgets stay alive; they are re-added below
+        layout.setContentsMargins(14, 18, 14, 14)
+        layout.setSpacing(4)
+
+        # Logo and app name
+        logo = QLabel()
+        logo.setPixmap(theme.svg_pixmap(theme.AVOCADO_LOGO, 40))
+        title = QLabel("GuacMail")
+        title.setObjectName("appTitle")
+        subtitle = QLabel("Fresh mail, every day")
+        subtitle.setObjectName("appSubtitle")
+        names = QVBoxLayout()
+        names.setSpacing(0)
+        names.addWidget(title)
+        names.addWidget(subtitle)
+        brand = QHBoxLayout()
+        brand.setSpacing(10)
+        brand.addWidget(logo)
+        brand.addLayout(names)
+        brand.addStretch()
+        layout.addLayout(brand)
+        layout.addSpacing(18)
+
+        # Compose button at the top, where it is easy to find
+        compose = self.ui.SendMail
+        compose.setText("Compose")
+        compose.setIcon(theme.icon("compose", "white"))
+        compose.setToolTip("Write a new message (Ctrl+N)")
+        compose.setCursor(Qt.CursorShape.PointingHandCursor)
+        set_property(compose, "primary")
+        layout.addWidget(compose)
+        layout.addSpacing(14)
+
+        # Folder navigation
+        self.folder_buttons = {
+            "Inbox": (self.ui.button_inbox, "inbox"),
+            "Outbox": (self.ui.button_outbox, "sent"),
+            "Spam": (self.ui.button_spam, "spam"),
+            "Trash": (self.ui.button_trash, "trash"),
+        }
+        self.folder_group = QButtonGroup(self)
+        self.folder_group.setExclusive(True)
+        for folder, (button, icon_name) in self.folder_buttons.items():
+            button.setCheckable(True)
+            button.setIcon(theme.icon(icon_name, theme.SIDEBAR_TEXT))
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            set_property(button, "nav")
+            self.folder_group.addButton(button)
+            layout.addWidget(button)
+        layout.addStretch()
+
+        # Account and log out at the bottom
+        line = QFrame()
+        line.setFixedHeight(1)
+        line.setStyleSheet(f"background:{theme.SKIN_LIGHT};")
+        layout.addWidget(line)
+        layout.addSpacing(6)
+        self.account_label = QLabel()
+        self.account_label.setObjectName("accountLabel")
+        self.account_label.setWordWrap(True)
+        layout.addWidget(self.account_label)
+        self.logout_button = QPushButton("Log out")
+        self.logout_button.setIcon(theme.icon("logout", theme.SIDEBAR_TEXT))
+        self.logout_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        set_property(self.logout_button, "nav")
+        layout.addWidget(self.logout_button)
+
+    def setup_content(self):
+        content = self.ui.groupBox_2
+        content.setObjectName("content")
+        grid = self.ui.gridLayout
+        for widget in (self.ui.searchBar, self.ui.tableWidget, self.ui.textBrowser):
+            grid.removeWidget(widget)
+        self.ui.textBrowser.deleteLater()  # Replaced by a real browser engine below
+        grid.setContentsMargins(0, 0, 0, 0)
+
+        self.ui.horizontalLayout.setContentsMargins(12, 12, 12, 8)
+        self.ui.horizontalLayout.setSpacing(12)
+
+        # Left: search + mail list
+        search = self.ui.searchBar
+        search.setObjectName("searchBar")
+        search.setClearButtonEnabled(True)
+        search.setPlaceholderText("Search mail…  (Ctrl+F)")
+        search.addAction(theme.icon("search", theme.TEXT_MUTED), QLineEdit.ActionPosition.LeadingPosition)
+        list_panel = QWidget()
+        list_layout = QVBoxLayout(list_panel)
+        list_layout.setContentsMargins(0, 0, 0, 0)
+        list_layout.setSpacing(10)
+        list_layout.addWidget(search)
+        list_layout.addWidget(self.ui.tableWidget, 1)
+
+        # Right: reading pane with header card + mail view
+        pane = QFrame()
+        pane.setObjectName("readingPane")
+        pane_layout = QVBoxLayout(pane)
+        pane_layout.setContentsMargins(1, 1, 1, 1)
+        pane_layout.setSpacing(0)
+
+        self.mail_header = QFrame()
+        self.mail_header.setObjectName("mailHeader")
+        header_layout = QVBoxLayout(self.mail_header)
+        header_layout.setContentsMargins(20, 16, 20, 14)
+        header_layout.setSpacing(6)
+        self.mail_subject = QLabel()
+        self.mail_subject.setObjectName("mailSubject")
+        self.mail_subject.setWordWrap(True)
+        self.mail_subject.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.mail_meta = QLabel()
+        self.mail_meta.setObjectName("mailMeta")
+        self.mail_meta.setWordWrap(True)
+        self.mail_meta.setTextFormat(Qt.TextFormat.RichText)
+        self.mail_meta.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        header_layout.addWidget(self.mail_subject)
+        header_layout.addWidget(self.mail_meta)
+        self.mail_header.hide()
+
+        self.mail_view = QWebEngineView()
+        self.mail_view.setPage(MailPage(self.mail_view))
+        settings = self.mail_view.settings()
+        settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, False)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, True)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, False)
+
+        pane_layout.addWidget(self.mail_header)
+        pane_layout.addWidget(self.mail_view, 1)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(12)
+        splitter.setChildrenCollapsible(False)
+        splitter.addWidget(list_panel)
+        splitter.addWidget(pane)
+        list_panel.setMinimumWidth(300)
+        pane.setMinimumWidth(320)
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 3)
+        splitter.setSizes([420, 620])
+        grid.addWidget(splitter, 0, 0)
+
+    def configure_table(self):
+        table = self.ui.tableWidget
+        table.setColumnCount(3)
+        table.setHorizontalHeaderLabels(["From", "Subject", "Date"])
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setShowGrid(False)
+        table.setWordWrap(False)
+        table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        table.setTextElideMode(Qt.TextElideMode.ElideRight)
+        table.setSortingEnabled(False)
+        table.verticalHeader().setVisible(False)
+        table.verticalHeader().setDefaultSectionSize(40)
+        header = table.horizontalHeader()
+        header.setHighlightSections(False)
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        table.setColumnWidth(0, 140)
+        self.unread_icon = theme.dot_icon(theme.AVOCADO)
+        self.read_icon = theme.dot_icon("transparent")
+
+    def setup_menus(self):
+        file_menu = self.ui.menuFile
+        self.compose_action = QAction(theme.icon("compose"), "New message", self)
+        self.compose_action.setShortcut(QKeySequence.StandardKey.New)
+        self.refresh_action = QAction(theme.icon("refresh"), "Check for new mail", self)
+        self.refresh_action.setShortcuts([QKeySequence("F5"), QKeySequence("Ctrl+R")])
+        self.ui.actionLogout.setText("Log out")
+        self.ui.actionLogout.setIcon(theme.icon("logout"))
+        exit_action = QAction("Quit", self)
+        exit_action.setShortcut(QKeySequence("Ctrl+Q"))
+        exit_action.triggered.connect(self.close)
+
+        # A view preference, remembered between runs
+        self.animation_action = QAction("Play send animation", self, checkable=True)
+        self.animation_action.setChecked(self.settings.value("play_send_animation", True, type=bool))
+        self.animation_action.toggled.connect(
+            lambda on: self.settings.setValue("play_send_animation", on)
+        )
+
+        file_menu.addAction(self.compose_action)
+        file_menu.addAction(self.refresh_action)
+        file_menu.addSeparator()
+        file_menu.addAction(self.animation_action)
+        file_menu.addSeparator()
+        file_menu.addAction(self.ui.actionLogout)
+        file_menu.addAction(exit_action)
+
+        help_menu = self.ui.menuSettings
+        help_menu.setTitle("Help")
+        help_menu.addAction("Keyboard shortcuts", self.show_shortcuts)
+        help_menu.addAction(f"About {APP_NAME}", self.show_about)
+
+        QShortcut(QKeySequence.StandardKey.Find, self, activated=self.focus_search)
+
+    def setup_status_bar(self):
+        self.sync_label = QLabel("Connecting…")
+        self.statusBar().addPermanentWidget(self.sync_label)
+        self.statusBar().setSizeGripEnabled(False)
+
+    def connect_signals(self):
+        for folder, (button, _icon) in self.folder_buttons.items():
+            button.clicked.connect(lambda _checked=False, f=folder: self.folder_selected.emit(f))
+        self.ui.SendMail.clicked.connect(self.compose_requested)
+        self.compose_action.triggered.connect(self.compose_requested)
+        self.refresh_action.triggered.connect(self.refresh_requested)
+        self.ui.actionLogout.triggered.connect(self.logout_requested)
+        self.logout_button.clicked.connect(self.logout_requested)
+        self.ui.searchBar.textChanged.connect(self.search_changed)
+        self.ui.tableWidget.itemSelectionChanged.connect(self.selection_changed)
+
+    # --- Mail list ---------------------------------------------------------
+    def show_emails(self, emails, folder, selected_id=None):
+        """Rebuilds the list. Re-selects selected_id if it is still in the list."""
+        table = self.ui.tableWidget
+        self.folder_buttons[folder][0].setChecked(True)
+
+        # Block signals so selection_changed isn't emitted while rebuilding
+        blocked = table.blockSignals(True)
+        try:
+            table.clearSelection()
+            table.clearContents()
+            table.setRowCount(len(emails))
+            table.setHorizontalHeaderLabels(["To" if folder == "Outbox" else "From", "Subject", "Date"])
+            for row, email in enumerate(emails):
+                self.update_row(row, email)
+            ids = [email.id for email in emails]
+            if selected_id in ids:
+                row = ids.index(selected_id)
+                table.setCurrentCell(row, 0)
+                table.selectRow(row)
+        finally:
+            table.blockSignals(blocked)
+
+    def update_row(self, row, email):
+        table = self.ui.tableWidget
+        if email.is_outgoing:
+            date = friendly_date(email.date) if email.sent else "Sending…"
+        else:
+            date = friendly_date(email.date)
+        unread = email.is_unread
+
+        font = QFont(table.font())
+        font.setBold(unread)
+        values = (email.display_name, email.subject or "(no subject)", date)
+        for col, value in enumerate(values):
+            item = QTableWidgetItem(value)
+            item.setFont(font)
+            item.setToolTip(email.correspondent if col == 0 else value)
+            if col == 0:
+                item.setIcon(self.unread_icon if unread else self.read_icon)
+            if col == 2:
+                item.setForeground(QColor(theme.TEXT if unread else theme.TEXT_MUTED))
+            table.setItem(row, col, item)
+
+    def selected_row(self):
+        """Index of the selected row, or None."""
+        rows = self.ui.tableWidget.selectionModel().selectedRows()
+        return rows[0].row() if rows else None
+
+    def set_folder_counts(self, counts):
+        for folder, (button, _icon) in self.folder_buttons.items():
+            label = self.folder_labels[folder]
+            count = counts.get(folder, 0)
+            button.setText(f"{label}   {count}" if count else label)
+
+    def search_text(self):
+        return self.ui.searchBar.text()
+
+    def clear_search(self):
+        self.ui.searchBar.clear()
+
+    def focus_search(self):
+        self.ui.searchBar.setFocus()
+        self.ui.searchBar.selectAll()
+
+    # --- Reading pane ------------------------------------------------------
+    def show_empty_state(self, title, subtitle):
+        self.mail_header.hide()
+        self.mail_view.setHtml(empty_state_html(title, subtitle), QUrl("about:blank"))
+
+    def show_email(self, email):
+        def field(label, value):
+            return (f'<span style="color:{theme.TEXT_MUTED};">{label}</span>&nbsp; '
+                    f'<span style="color:{theme.TEXT};">{_html.escape(value)}</span>')
+
+        meta = [field("From", email.sender), field("To", email.recipient)]
+        if email.cc:
+            meta.append(field("Cc", email.cc))
+        if email.bcc:
+            meta.append(field("Bcc", email.bcc))
+        meta.append(field("Date", full_date(email.date)))
+
+        too_big = too_big_for_html(email.body_html)
+        if too_big:
+            meta.append(f'<span style="color:{theme.PIT};">This message is too large to show '
+                        'with formatting, so it is shown as plain text.</span>')
+
+        self.mail_subject.setText(email.subject or "(no subject)")
+        self.mail_meta.setText("<br>".join(meta))
+        self.mail_header.show()
+
+        if email.body_html and not too_big:
+            page_html = wrap_mail_html(email.body_html)
+        else:
+            page_html = plain_text_html(email.body)
+        self.mail_view.setHtml(page_html, QUrl("about:blank"))
+
+    # --- Status and account ------------------------------------------------
+    def set_sync_status(self, text):
+        self.sync_label.setText(text)
+
+    def show_status(self, message, timeout_ms=0):
+        self.statusBar().showMessage(message, timeout_ms)
+
+    def clear_status(self):
+        self.statusBar().clearMessage()
+
+    def set_account(self, user):
+        self.account_label.setText(f"Signed in as\n{user}" if user else "")
+
+    def confirm_logout(self):
+        return QMessageBox.question(
+            self, "Log out",
+            "Log out? Your saved login and the mail stored on this computer will be removed.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        ) == QMessageBox.StandardButton.Yes
+
+    # --- Send animation ----------------------------------------------------
+    def animation_enabled(self):
+        return self.animation_action.isChecked()
+
+    def play_send_animation(self):
+        # Guac folds the mail and bats it away with a tortilla chip
+        if self.send_animation is not None:
+            try:
+                self.send_animation.finish()
+            except RuntimeError:
+                pass  # Already deleted by Qt
+        anim = SendAnimation(self)
+        anim.destroyed.connect(lambda _obj=None, a=anim: self._forget_animation(a))
+        self.send_animation = anim
+        anim.start()
+
+    def _forget_animation(self, anim):
+        if self.send_animation is anim:
+            self.send_animation = None
+
+    # --- Help --------------------------------------------------------------
+    def show_shortcuts(self):
+        rows = [
+            ("Ctrl+N", "New message"),
+            ("Ctrl+Enter", "Send (in the message window)"),
+            ("F5 / Ctrl+R", "Check for new mail"),
+            ("Ctrl+F", "Search"),
+            ("↑ / ↓", "Move through the mail list"),
+            ("Ctrl+Q", "Quit"),
+        ]
+        table = "".join(f"<tr><td><b>{k}</b></td><td style='padding-left:16px'>{v}</td></tr>" for k, v in rows)
+        QMessageBox.information(self, "Keyboard shortcuts", f"<table>{table}</table>")
+
+    def show_about(self):
+        box = QMessageBox(self)
+        box.setWindowTitle(f"About {APP_NAME}")
+        box.setIconPixmap(theme.svg_pixmap(theme.AVOCADO_LOGO, 64))
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setText(
+            f"<h3 style='margin:0'>{APP_NAME}</h3>"
+            f"<p style='color:{theme.TEXT_MUTED}'>Version {APP_VERSION}</p>"
+            "<p>A simple, fresh email client built with love and Python. 🥑</p>"
+        )
+        box.exec()
+
+    # --- Closing -----------------------------------------------------------
+    def allow_close(self):
+        """Called by the controller once it is safe to close (background work stopped)."""
+        self._close_allowed = True
+
+    def set_finishing(self):
+        self.setEnabled(False)
+        self.show_status("Finishing up…")
+
+    def closeEvent(self, event):
+        # The controller decides when it is safe to close
+        if self._close_allowed:
+            event.accept()
+        else:
+            event.ignore()
+            self.close_requested.emit()

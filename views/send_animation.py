@@ -12,7 +12,7 @@ from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QRectF, Qt, QVariantAn
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
-import theme
+from views import theme
 
 DURATION_MS = 2900
 STAGE_W, STAGE_H = 400, 300

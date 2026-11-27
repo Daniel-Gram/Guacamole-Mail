@@ -2,6 +2,7 @@ from imapclient import IMAPClient
 import email
 from email.policy import default
 import ssl
+import truststore
 from SQL.database import init_db, save_email, get_latest_email, get_credentials
 from email.utils import parsedate_to_datetime
 
@@ -12,7 +13,7 @@ init_db()
 
 def _ssl_context():
   # Default context: verifies the certificate and hostname.
-  return ssl.create_default_context()
+  return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 
 
 def verify_login(user, password, host_imap):

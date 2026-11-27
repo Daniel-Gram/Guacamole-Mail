@@ -2,6 +2,7 @@ import mimetypes
 import smtplib
 from email.message import EmailMessage
 import ssl
+import truststore
 from SQL.database import save_email, get_credentials
 from datetime import datetime
 from email.utils import make_msgid
@@ -46,7 +47,7 @@ def send_email(recipient: str, subject: str, body: str, cc: str = "", bcc: str =
         add_attachments(msg, attachments)  # Turns it into a multipart message if there are any
 
         # Connect and send over SMTP with a verified TLS connection
-        context = ssl.create_default_context()
+        context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         with smtplib.SMTP_SSL(creds["host_smtp"], int(creds["port_smtp"]), context=context, timeout=30) as server:
             server.login(creds["mail_user"], creds["password"])
             server.send_message(msg)

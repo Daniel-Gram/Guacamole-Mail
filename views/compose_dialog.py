@@ -17,6 +17,8 @@ from views.ui_sendWindow import Ui_Dialog
 class ComposeDialog(QDialog):
     # recipient, subject, body, cc, bcc
     send_requested = Signal(str, str, str, str, str)
+    save_draft_requested = Signal()
+    close_requested = Signal()  # Esc or the window's close button; the controller decides
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -51,6 +53,15 @@ class ComposeDialog(QDialog):
 
         for keys in ("Ctrl+Return", "Ctrl+Enter"):
             QShortcut(QKeySequence(keys), self, activated=self._emit_send)
+
+        self.save_draft_button = QPushButton("Save draft")
+        self.save_draft_button.setIcon(theme.icon("drafts"))
+        self.save_draft_button.setToolTip("Save to Drafts and keep writing later (Ctrl+S)")
+        self.save_draft_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.save_draft_button.setAutoDefault(False)
+        self.save_draft_button.clicked.connect(self.save_draft_requested)
+        QShortcut(QKeySequence.StandardKey.Save, self, activated=self.save_draft_requested.emit)
+        self.ui.gridLayout.addWidget(self.save_draft_button, 3, 1, 1, 1, Qt.AlignmentFlag.AlignBottom)
 
         self.setup_attachments()
 
@@ -194,6 +205,18 @@ class ComposeDialog(QDialog):
         """Call after adding pre-filled attachments, so they don't count as the user's changes."""
         self._initial_attachments = self.attachment_list.count()
 
+    def mark_saved(self):
+        """The current content is saved: closing without further changes needs no question."""
+        self._prefilled = True
+        self._initial_headers = self._current_headers()
+        self._initial_body = self.body_field.toPlainText()
+        self._initial_attachments = self.attachment_list.count()
+
+    def message_fields(self):
+        """(to, subject, body, cc, bcc) as written."""
+        return (self.to_field.text().strip(), self.subject_field.text().strip(), self.body_field.toPlainText(),
+                self.cc_field.text().strip(), self.bcc_field.text().strip())
+
     def _current_headers(self):
         return (
             self.to_field.text().strip(),
@@ -203,13 +226,7 @@ class ComposeDialog(QDialog):
         )
 
     def _emit_send(self):
-        self.send_requested.emit(
-            self.to_field.text().strip(),
-            self.subject_field.text().strip(),
-            self.body_field.toPlainText(),
-            self.cc_field.text().strip(),
-            self.bcc_field.text().strip(),
-        )
+        self.send_requested.emit(*self.message_fields())
 
     # --- Feedback the controller asks for --------------------------------
     def warn_missing_recipient(self):
@@ -229,8 +246,8 @@ class ComposeDialog(QDialog):
             f"The attachments add up to {human_size(total)}. Most mail servers only accept up to "
             f"{human_size(limit)} per message. Remove some files and try again.")
 
-    def show_error(self, message):
-        QMessageBox.critical(self, "Could not send message", message)
+    def show_error(self, message, title="Could not send message"):
+        QMessageBox.critical(self, title, message)
 
     def set_busy(self, busy):
         self.send_button.setEnabled(not busy)
@@ -247,15 +264,29 @@ class ComposeDialog(QDialog):
         return (any(self._current_headers()) or bool(self.body_field.toPlainText().strip())
                 or self.attachment_list.count() > 0)
 
-    def confirm_discard(self):
-        if not self.has_draft():
-            return True
-        return QMessageBox.question(
-            self, "Discard draft?", "Close without sending this message?",
-            QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel,
-        ) == QMessageBox.StandardButton.Discard
+    def ask_save_draft(self, allow_save=True):
+        """Asks what to do with the unsent message: returns "save", "discard" or "cancel"."""
+        Button = QMessageBox.StandardButton
+        if not allow_save:
+            # E.g. when logging out: drafts are removed with the rest of the local mail anyway
+            box = QMessageBox(QMessageBox.Icon.Question, "Discard message?",
+                              "Close without sending this message?", Button.Discard | Button.Cancel, self)
+            box.button(Button.Discard).setText("Discard")
+            box.setDefaultButton(Button.Cancel)
+            return "discard" if box.exec() == Button.Discard else "cancel"
+        box = QMessageBox(QMessageBox.Icon.Question, "Save draft?",
+                          "This message hasn't been sent. Save it as a draft so you can finish it later?",
+                          Button.Save | Button.Discard | Button.Cancel, self)
+        box.button(Button.Save).setText("Save draft")
+        box.button(Button.Discard).setText("Discard")
+        box.setDefaultButton(Button.Save)
+        box.setEscapeButton(Button.Cancel)
+        answer = box.exec()
+        if answer == Button.Save:
+            return "save"
+        return "discard" if answer == Button.Discard else "cancel"
 
     def reject(self):
-        if self.confirm_discard():
-            super().reject()
+        # Esc or the window's close button (QDialog routes both here): the controller decides,
+        # asking about saving a draft first. It closes the window with accept().
+        self.close_requested.emit()

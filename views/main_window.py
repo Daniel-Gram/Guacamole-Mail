@@ -56,6 +56,8 @@ class MainWindow(QMainWindow):
     trash_requested = Signal()  # Delete key in the mail list
     empty_trash_requested = Signal()
     attachment_requested = Signal(int, str)  # Attachment id, "open" or "save"
+    edit_draft_requested = Signal()  # "Edit draft" button, or double-click on a draft
+    row_activated = Signal(int)  # Double-click / Enter on a row
     compose_requested = Signal()
     reply_requested = Signal(bool)
     forward_requested = Signal()
@@ -125,9 +127,11 @@ class MainWindow(QMainWindow):
         layout.addWidget(compose)
         layout.addSpacing(14)
 
-        # Folder navigation
+        # Folder navigation (Drafts has no button in the .ui file, so it is made here)
+        self.drafts_button = QPushButton("Drafts")
         self.folder_buttons = {
             "Inbox": (self.ui.button_inbox, "inbox"),
+            "Drafts": (self.drafts_button, "drafts"),
             "Outbox": (self.ui.button_outbox, "sent"),
             "Spam": (self.ui.button_spam, "spam"),
             "Trash": (self.ui.button_trash, "trash"),
@@ -269,6 +273,15 @@ class MainWindow(QMainWindow):
         subject_row.addWidget(self.reply_button, 0, Qt.AlignmentFlag.AlignTop)
         subject_row.addWidget(self.reply_all_button, 0, Qt.AlignmentFlag.AlignTop)
         subject_row.addWidget(self.forward_button, 0, Qt.AlignmentFlag.AlignTop)
+
+        # Shown instead of Reply/Forward when a draft is open
+        self.edit_draft_button = QPushButton("Edit draft")
+        self.edit_draft_button.setIcon(theme.icon("compose", "white"))
+        self.edit_draft_button.setToolTip("Continue writing this message (or double-click it in the list)")
+        self.edit_draft_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        set_property(self.edit_draft_button, "primary")
+        self.edit_draft_button.hide()
+        subject_row.addWidget(self.edit_draft_button, 0, Qt.AlignmentFlag.AlignTop)
 
         self.mail_meta = QLabel()
         self.mail_meta.setObjectName("mailMeta")
@@ -419,6 +432,8 @@ class MainWindow(QMainWindow):
         self.ui.searchBar.textChanged.connect(self.search_changed)
         self.ui.tableWidget.itemSelectionChanged.connect(self.selection_changed)
         self.empty_trash_button.clicked.connect(self.empty_trash_requested)
+        self.edit_draft_button.clicked.connect(self.edit_draft_requested)
+        self.ui.tableWidget.doubleClicked.connect(lambda index: self.row_activated.emit(index.row()))
 
     # --- Folders ("My Folders") ------------------------------------------
     def _button_for_folder(self, folder):
@@ -547,7 +562,7 @@ class MainWindow(QMainWindow):
             table.clearSelection()
             table.clearContents()
             table.setRowCount(len(emails))
-            table.setHorizontalHeaderLabels(["To" if folder == "Outbox" else "From", "Subject", "Date"])
+            table.setHorizontalHeaderLabels(["To" if folder in ("Outbox", "Drafts") else "From", "Subject", "Date"])
             for row, email in enumerate(emails):
                 self.update_row(row, email)
             ids = [email.id for email in emails]
@@ -560,15 +575,16 @@ class MainWindow(QMainWindow):
 
     def update_row(self, row, email):
         table = self.ui.tableWidget
-        if email.is_outgoing:
-            date = friendly_date(email.date) if email.sent else "Sending…"
+        if email.is_outgoing and not email.is_draft and not email.sent:
+            date = "Sending…"
         else:
-            date = friendly_date(email.date)
+            date = friendly_date(email.date)  # For a draft: when it was last saved
         unread = email.is_unread
 
         font = QFont(table.font())
         font.setBold(unread)
-        values = (email.display_name, email.subject or "(no subject)", date)
+        name = email.display_name or ("(no recipient)" if email.is_draft else "")
+        values = (name, email.subject or "(no subject)", date)
         for col, value in enumerate(values):
             item = QTableWidgetItem(value)
             item.setFont(font)
@@ -768,6 +784,14 @@ class MainWindow(QMainWindow):
         self.reply_all_action.setEnabled(has_target and has_extra_recipients)
         self.forward_button.setEnabled(True)
         self.forward_action.setEnabled(True)
+        # A draft is edited, not replied to
+        for button in (self.reply_button, self.forward_button):
+            button.setVisible(not email.is_draft)
+        if email.is_draft:
+            self.reply_all_button.setVisible(False)
+            for action in (self.reply_action, self.reply_all_action, self.forward_action):
+                action.setEnabled(False)
+        self.edit_draft_button.setVisible(email.is_draft)
         self.mail_header.show()
 
         self._show_attachments(attachments)

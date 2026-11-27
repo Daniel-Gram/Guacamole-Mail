@@ -167,7 +167,7 @@ def test_mailbox_counts_unread_and_pending():
         make_email(3, folder="Outbox", sent=False),
         make_email(4, folder="Outbox", sent=True),
     ])
-    assert box.counts() == {"Inbox": 1, "Outbox": 1, "Spam": 0, "Trash": 0}
+    assert box.counts() == {"Inbox": 1, "Drafts": 0, "Outbox": 1, "Spam": 0, "Trash": 0}
 
 
 def test_unread_counts_only_inbox_but_shows_everywhere():

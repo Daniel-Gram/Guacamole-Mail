@@ -41,6 +41,8 @@ class MainController(QObject):
         self.view.trash_requested.connect(self.trash_selected)
         self.view.empty_trash_requested.connect(self.empty_trash)
         self.view.attachment_requested.connect(self.handle_attachment)
+        self.view.edit_draft_requested.connect(self.edit_selected_draft)
+        self.view.row_activated.connect(self.on_row_activated)
         self._temp_dir = None  # Where opened attachments are written (removed on exit)
         self.view.compose_requested.connect(self.open_compose)
         self.view.reply_requested.connect(self.open_reply)
@@ -304,20 +306,42 @@ class MainController(QObject):
         """Runs a database change, then reloads the mail list. Returns True if it worked."""
         try:
             change()
-            self.mailbox.set_emails([Email.from_row(row) for row in get_saved_emails()])
         except Exception as exc:
             self.view.show_status(f"{error_text}: {exc}", 5000)
             return False
-        self.refresh_list()
+        self._reload()
         return True
+
+    def _reload(self):
+        """Reloads the mail list from the database (without waiting for the next sync)."""
+        try:
+            self.mailbox.set_emails([Email.from_row(row) for row in get_saved_emails()])
+        except Exception as exc:
+            self.view.show_status(f"Could not reload the mail list: {exc}", 5000)
+            return
+        self.refresh_list()
 
     # --- Compose -----------------------------------------------------------
     def open_compose(self):
         if self.compose is None:
-            self.compose = ComposeController(self.view)
-            self.compose.queued.connect(self.on_mail_queued)
-            self.compose.closed.connect(self.on_compose_closed)
+            self._start_compose(ComposeController(self.view))
         self.compose.show()
+
+    def _start_compose(self, compose):
+        self.compose = compose
+        compose.queued.connect(self.on_mail_queued)
+        compose.draft_saved.connect(self.on_draft_saved)
+        compose.closed.connect(self.on_compose_closed)
+        compose.show()
+
+    def _close_current_compose(self):
+        """Asks about the open message (save draft / discard). Returns False if the user cancelled."""
+        if self.compose is None:
+            return True
+        if not self.compose.confirm_close():
+            return False
+        self.compose.close()
+        return True
 
     def _selected_email(self):
         visible = self.mailbox.visible()
@@ -327,16 +351,41 @@ class MainController(QObject):
         return visible[row]
 
     def _open_prefilled_compose(self, draft, prefix, subject):
-        if self.compose is not None:
-            if not self.compose.confirm_discard():
-                return
-            self.compose.close()
-
+        if not self._close_current_compose():
+            return
         draft["title"] = f"{prefix}: {subject}" if subject else prefix
-        self.compose = ComposeController(self.view, reply_to=draft)
-        self.compose.queued.connect(self.on_mail_queued)
-        self.compose.closed.connect(self.on_compose_closed)
-        self.compose.show()
+        self._start_compose(ComposeController(self.view, reply_to=draft))
+
+    # --- Drafts ------------------------------------------------------------
+    def edit_selected_draft(self):
+        email = self._selected_email()
+        if email is not None and email.is_draft:
+            self.open_draft(email)
+
+    def on_row_activated(self, row):
+        visible = self.mailbox.visible()
+        if 0 <= row < len(visible) and visible[row].is_draft:
+            self.open_draft(visible[row])
+
+    def open_draft(self, email):
+        if self.compose is not None and self.compose.draft_id == email.id:
+            self.compose.show()  # Already open
+            return
+        try:
+            attachments = get_attachments_with_data(email.id)
+        except Exception as exc:
+            self.view.show_status(f"Could not load the draft's attachments: {exc}", 5000)
+            return
+        draft = {
+            "to": email.recipient, "cc": email.cc, "bcc": email.bcc, "subject": email.subject,
+            "body": email.body, "in_reply_to": email.in_reply_to,
+            "attachments": attachments, "draft_id": email.id,
+        }
+        self._open_prefilled_compose(draft, "Draft", email.subject)
+
+    def on_draft_saved(self):
+        self._reload()
+        self.view.show_status("Draft saved.", 4000)
 
     def open_reply(self, reply_all=False):
         email = self._selected_email()
@@ -363,6 +412,7 @@ class MainController(QObject):
             self.compose = None
 
     def on_mail_queued(self):
+        self._reload()  # Show it in Sent (and remove a sent draft) right away
         self.view.show_status("Message queued – it will be sent in a moment.", 8000)
         self.refresh_now()
         if self.view.animation_enabled():
@@ -372,8 +422,9 @@ class MainController(QObject):
     def logout(self):
         if not self.view.confirm_logout():
             return
+        # Logging out removes all local mail, drafts included, so only offer to discard
         if self.compose is not None:
-            if not self.compose.confirm_discard():
+            if not self.compose.confirm_close(allow_save=False):
                 return
             self.compose.close()
 
@@ -407,7 +458,7 @@ class MainController(QObject):
     def request_close(self):
         """The user wants to quit: check the draft, then stop the sync before closing."""
         if not self._closing:
-            if self.compose is not None and not self.compose.confirm_discard():
+            if self.compose is not None and not self.compose.confirm_close():
                 return
             self._closing = True
             if self.compose is not None:

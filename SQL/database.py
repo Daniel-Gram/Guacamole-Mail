@@ -5,7 +5,7 @@ from typing import Any, Dict, List
 
 DB_PATH = "SQL/mails.db"
 ROOT_FOLDER_NAME = "My Folders"
-RESERVED_FOLDER_NAMES = frozenset({"inbox", "outbox", "sent", "spam", "trash", "my folders"})
+RESERVED_FOLDER_NAMES = frozenset({"inbox", "drafts", "outbox", "sent", "spam", "trash", "my folders"})
 
 
 def get_db():
@@ -147,6 +147,36 @@ def _insert_attachments(conn, email_id, attachments):
             VALUES (?, ?, ?, ?, ?, ?, ?)
         """, (email_id, att["filename"], att.get("content_type") or "application/octet-stream",
               len(data), att.get("content_id", ""), int(bool(att.get("inline"))), data))
+
+
+def save_draft(draft_id, email_data: Dict[str, Any]) -> int:
+    """
+    Creates or updates a draft (folder 'Drafts', only on this computer) and replaces its attachments.
+    draft_id None, or a draft that no longer exists, makes a new one. Returns the draft's id.
+    """
+    fields = (email_data.get("in_reply_to", ""), email_data.get("from", ""), email_data.get("to", ""),
+              email_data.get("cc", ""), email_data.get("bcc", ""), email_data.get("subject", ""),
+              email_data.get("date"), email_data.get("body", ""))
+    with get_db() as conn:
+        exists = draft_id is not None and conn.execute(
+            "SELECT 1 FROM emails WHERE id = ? AND folder = 'Drafts'", (draft_id,)).fetchone()
+        if exists:
+            conn.execute("""
+                UPDATE emails SET in_reply_to = ?, sender = ?, recipient = ?, cc = ?, bcc = ?, subject = ?,
+                                  date_str = ?, body = ?
+                WHERE id = ?
+            """, (*fields, draft_id))
+            conn.execute("DELETE FROM attachments WHERE email_id = ?", (draft_id,))
+        else:
+            cur = conn.execute("""
+                INSERT INTO emails (message_id, in_reply_to, sender, recipient, cc, bcc, subject, date_str, body,
+                                    body_html, folder, mark_read, email_sent, server_folder)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'Drafts', 1, 0, '')
+            """, (email_data["message_id"], *fields))
+            draft_id = cur.lastrowid
+        _insert_attachments(conn, draft_id, email_data.get("attachments") or ())
+        conn.commit()
+        return draft_id
 
 
 def get_attachments(email_id) -> List[Dict[str, Any]]:

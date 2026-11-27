@@ -5,7 +5,7 @@ from typing import Dict, List, Optional
 from models.email import Email
 
 # Database folder name -> label shown in the sidebar
-FOLDERS = {"Inbox": "Inbox", "Outbox": "Sent", "Spam": "Spam", "Trash": "Trash"}
+FOLDERS = {"Inbox": "Inbox", "Drafts": "Drafts", "Outbox": "Sent", "Spam": "Spam", "Trash": "Trash"}
 ROOT_FOLDER = "My Folders"
 
 
@@ -61,6 +61,7 @@ class Mailbox:
         """Badge numbers per folder: unread inbox/custom mail and outbox mail waiting to be sent."""
         result = {
             "Inbox": sum(1 for e in self.emails if e.folder == "Inbox" and e.is_unread),
+            "Drafts": sum(1 for e in self.emails if e.is_draft),
             "Outbox": sum(1 for e in self.emails if e.folder == "Outbox" and not e.sent),
             "Spam": 0,
             "Trash": 0,
@@ -70,8 +71,13 @@ class Mailbox:
         return result
 
     def target_folders(self, email: Email) -> List[str]:
-        """Folders a mail can be moved or copied to: every folder except its own and the Outbox."""
-        return [f for f in self.all_folders() if f not in (email.folder, "Outbox")]
+        """
+        Folders a mail can be moved or copied to: every folder (custom ones included) except its own,
+        the Outbox and Drafts (only the compose window makes drafts). A draft can only go to Trash.
+        """
+        if email.is_draft:
+            return ["Trash"]
+        return [f for f in self.all_folders() if f not in (email.folder, "Outbox", "Drafts")]
 
     def folder_email_count(self, folder: str) -> int:
         return sum(1 for e in self.emails if e.folder == folder)

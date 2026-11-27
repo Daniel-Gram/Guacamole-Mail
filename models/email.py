@@ -56,7 +56,12 @@ class Email:
 
     @property
     def is_outgoing(self) -> bool:
-        return self.folder == "Outbox"
+        """Mail we wrote (sent, waiting to be sent, or a draft): the list shows the recipient."""
+        return self.folder in ("Outbox", "Drafts")
+
+    @property
+    def is_draft(self) -> bool:
+        return self.folder == "Drafts"
 
     @property
     def is_unread(self) -> bool:

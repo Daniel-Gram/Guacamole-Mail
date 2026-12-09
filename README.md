@@ -1,39 +1,28 @@
 # Guacamole-Mail
 ## Spam filter
 
-New mail in the Inbox goes through these checks in order. The first one that decides wins:
+Every new incoming mail is sorted into Inbox or Spam by our own filter. That includes mail from Gmail's own spam
+folder: the mail server's verdict is ignored. The checks run in order, and the first one that decides wins:
 
 1. The sender is on the **allowed** list, or is one of your contacts → Inbox
-2. The sender (or their `@domain`) is on the **blocked** list → Spam
-3. Your mail server already flagged it (`X-Spam-Flag` / `X-Spam-Status`) → Spam
-4. The **offline AI model** is at least *n*% sure it is spam → Spam. You choose *n* under File → Spam filter…; the default is 80%.
+2. You have written to the sender before, or the mail replies to a mail you sent → Inbox
+3. The sender (or their `@domain`) is on the **blocked** list → Spam
+4. The mail contains enough typical spam phrases (the **word filter**) → Spam
+5. Otherwise → Inbox
 
-Manage the lists under **File → Spam filter…**, or right-click a mail and choose **Mark as spam…** / **Not spam…**.
-Moving mail to Spam only happens in the app. The copy on the server stays in the Inbox.
+The word filter (`mailFunctions/spam_words.py`) holds hand-written English and Danish phrases. Each phrase
+gives 1–4 points, plus a few signs in how the mail is written (subject in capitals, "!!!", big money amounts,
+shortened links). A mail goes to Spam at 5 points by default, so one ordinary word like "free" or "tilbud" is
+never enough on its own. The English phrases are inspired by Apache SpamAssassin's phrase rules. There is no
+public Danish list, so the Danish part covers scams common in Denmark (parcel fees, MitID, SKAT, banks, prizes).
 
-The AI model is [`tony4194/distilbert-spamEmail`](https://huggingface.co/tony4194/distilbert-spamEmail) (Apache-2.0),
-a DistilBERT model trained on English Enron emails. The app runs it with ONNX Runtime, so it needs neither PyTorch nor the internet.
-Because it only learned English, mail in other languages (e.g. Danish) is only checked by steps 1–3.
+Under **File → Spam filter…** you can manage the blocked and allowed lists, turn the word filter on or off, set
+how many points make a mail spam, and use **Re-check mail** to sort Inbox and Spam again. Re-check never moves
+mail you moved yourself. You can also right-click a mail and choose **Mark as spam…** / **Not spam…**.
+Sorting only happens in the app: the copy on the server stays where it is.
 
 ## Build
 
-The model file is not in git (67 MB). Create it once before running or building the app:
-
 ```sh
-uv run --group export python scripts/export_spam_model.py   # writes assets/spam_model/
+uv run --with pyinstaller pyinstaller main.py --name "Guacamole Mail" --windowed
 ```
-
-This downloads the CPU-only PyTorch build (export step only). Without the model file the app still works,
-but only with the lists and the server's spam flags.
-
-Bundle the model folder when building with PyInstaller:
-
-```sh
-uv run --with pyinstaller pyinstaller main.py --name "Guacamole Mail" --windowed \
-    --add-data "assets/spam_model:assets/spam_model" \
-    --exclude-module torch --exclude-module transformers --exclude-module onnx --exclude-module sympy
-```
-
-On Windows, use `;` instead of `:` in `--add-data`. The `--exclude-module` flags matter: if the export packages are still
-installed, PyInstaller otherwise bundles PyTorch, and the build grows from about 190 MB to 1.5 GB.
-(Running `uv sync` first also removes them.)

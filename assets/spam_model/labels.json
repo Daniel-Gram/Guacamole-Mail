@@ -1,8 +1,0 @@
-{
-  "model": "tony4194/distilbert-spamEmail",
-  "labels": [
-    "ham",
-    "spam"
-  ],
-  "max_tokens": 512
-}

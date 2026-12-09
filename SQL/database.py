@@ -58,6 +58,13 @@ def init_db():
             conn.execute("UPDATE emails SET server_folder = 'SENT' WHERE folder = 'Outbox' AND email_sent = 1")
         except sqlite3.OperationalError:
             pass  # The column already exists
+        # user_sorted: the user moved this mail by hand, so "Re-check mail" leaves it alone
+        try:
+            conn.execute("ALTER TABLE emails ADD COLUMN user_sorted BOOL DEFAULT 0")
+            # One-time backfill: mail in Spam without a filter reason was put there by hand
+            conn.execute("UPDATE emails SET user_sorted = 1 WHERE folder = 'Spam' AND spam_reason = ''")
+        except sqlite3.OperationalError:
+            pass  # The column already exists
         # Deletes waiting to be done on the server (handled by the background thread)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS pending_actions (
@@ -123,7 +130,7 @@ def init_db():
             )
         """)
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS spam_rules_pattern ON spam_rules (lower(pattern))")
-        # Simple key/value app settings (e.g. the AI spam filter's on/off and threshold)
+        # Simple key/value app settings (e.g. the word filter's on/off and threshold)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
@@ -294,7 +301,7 @@ def _move_row_to_folder(conn, row, folder: str):
         UPDATE emails
         SET mark_read = CASE WHEN folder = 'Outbox' THEN 1 ELSE mark_read END,
             spam_reason = CASE WHEN ? = 'Spam' THEN spam_reason ELSE '' END,
-            folder = ?, server_folder = ?
+            folder = ?, server_folder = ?, user_sorted = 1
         WHERE id = ?
     """, (folder, folder, server_folder, row["id"]))
 
@@ -736,6 +743,62 @@ def move_sender_mail(pattern: str, from_folder: str, to_folder: str, reason: str
                 conn.execute("UPDATE emails SET spam_reason = ? WHERE id = ?", (reason, row["id"]))
         conn.commit()
         return len(moved)
+
+
+_OUR_SENT_MAIL = "(server_folder = 'SENT' OR (folder = 'Outbox' AND email_sent = 1))"
+
+
+def known_correspondents() -> set:
+    """Lowercased addresses we have sent mail to (To, Cc and Bcc of our sent mail)."""
+    from email.utils import getaddresses
+    with get_db() as conn:
+        rows = conn.execute(f"SELECT recipient, cc, bcc FROM emails WHERE {_OUR_SENT_MAIL}").fetchall()
+    result = set()
+    for row in rows:
+        for field in (row["recipient"], row["cc"], row["bcc"]):
+            # One field at a time: getaddresses() returns nothing at all if any field it is given is malformed
+            for _name, addr in getaddresses([field or ""]):
+                if "@" in addr:
+                    result.add(addr.strip().lower())
+    return result
+
+
+def is_reply_to_our_mail(in_reply_to: str) -> bool:
+    """True if in_reply_to is the Message-ID of a mail we sent."""
+    message_id = (in_reply_to or "").strip().strip("<>")
+    if not message_id:
+        return False
+    with get_db() as conn:
+        row = conn.execute(f"SELECT 1 FROM emails WHERE message_id = ? AND {_OUR_SENT_MAIL}",
+                           (message_id,)).fetchone()
+        return row is not None
+
+
+def get_filtered_mail() -> List[Dict[str, Any]]:
+    """
+    Mail the spam filter may sort again ("Re-check mail"): mail in Inbox or Spam that the user has
+    never moved by hand. A mail the user moved (e.g. "Not spam") keeps the user's choice.
+    """
+    with get_db() as conn:
+        rows = conn.execute("""
+            SELECT * FROM emails
+            WHERE folder IN ('Inbox', 'Spam') AND NOT user_sorted
+            ORDER BY id
+        """)
+        return [dict(row) for row in rows]
+
+
+def refile_email(ID, folder: str, spam_reason: str = ""):
+    """
+    The spam filter moves a mail between Inbox and Spam. Only local: the server copy stays where it is,
+    and user_sorted stays 0, so a later re-check may move it again.
+    """
+    if folder not in ("Inbox", "Spam"):
+        raise ValueError("The spam filter only moves mail between Inbox and Spam")
+    with get_db() as conn:
+        conn.execute("UPDATE emails SET folder = ?, spam_reason = ? WHERE id = ? AND folder IN ('Inbox', 'Spam')",
+                     (folder, spam_reason if folder == "Spam" else "", ID))
+        conn.commit()
 
 
 def get_setting(key: str, default: str = "") -> str:

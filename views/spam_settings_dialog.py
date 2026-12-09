@@ -1,19 +1,36 @@
-"""Spam filter settings: blocked/allowed senders and the offline AI filter. Saving is done by SpamController."""
+"""Spam filter settings: blocked/allowed senders and the word filter. Saving is done by SpamController."""
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMessageBox, QPushButton, QSlider, QTabWidget, QVBoxLayout, QWidget,
+    QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QMessageBox, QPushButton, QSlider, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from mailFunctions.spam_filter import MAX_THRESHOLD, MIN_THRESHOLD
 from views import theme
 from views.formatting import set_property
 
-LIST_TITLES = {"block": "Blocked senders", "allow": "Allowed senders"}
+LIST_TITLES = {"block": "Blocked", "allow": "Allowed"}
 LIST_HINTS = {
     "block": "Mail from these addresses or domains always goes to Spam.",
-    "allow": "Mail from these addresses or domains is never treated as spam. Your contacts are always allowed.",
+    "allow": "Mail from these addresses or domains never goes to Spam.",
 }
+
+
+def _muted(text):
+    label = QLabel(text)
+    label.setWordWrap(True)
+    label.setStyleSheet(f"color: {theme.TEXT_MUTED};")
+    return label
+
+
+def _card():
+    card = QFrame()
+    card.setObjectName("card")
+    layout = QVBoxLayout(card)
+    layout.setContentsMargins(18, 16, 18, 16)
+    layout.setSpacing(10)
+    return card, layout
 
 
 class _RuleList(QWidget):
@@ -24,9 +41,8 @@ class _RuleList(QWidget):
 
     def __init__(self, list_name, parent=None):
         super().__init__(parent)
-        hint = QLabel(LIST_HINTS[list_name])
-        hint.setWordWrap(True)
-        hint.setStyleSheet(f"color: {theme.TEXT_MUTED};")
+        self.setObjectName("tabPage")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
         self.field = QLineEdit()
         self.field.setPlaceholderText("name@example.com or @example.com")
@@ -37,13 +53,19 @@ class _RuleList(QWidget):
 
         self.list = QListWidget()
         self.list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
-        self.remove_button = QPushButton(theme.icon("trash"), "Remove")
+        self.list.setMinimumHeight(110)
+        self.empty_label = _muted("Nothing here yet.")
+        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_label.setMinimumHeight(110)
+
+        self.remove_button = QPushButton(theme.icon("trash"), "Remove selected")
         self.remove_button.setEnabled(False)
         self.remove_button.clicked.connect(self._remove)
         self.list.itemSelectionChanged.connect(
             lambda: self.remove_button.setEnabled(bool(self.list.selectedItems())))
 
         entry = QHBoxLayout()
+        entry.setSpacing(8)
         entry.addWidget(self.field, 1)
         entry.addWidget(add)
         bottom = QHBoxLayout()
@@ -51,10 +73,12 @@ class _RuleList(QWidget):
         bottom.addWidget(self.remove_button)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.addWidget(hint)
+        layout.setContentsMargins(0, 4, 0, 0)
+        layout.setSpacing(8)
+        layout.addWidget(_muted(LIST_HINTS[list_name]))
         layout.addLayout(entry)
         layout.addWidget(self.list, 1)
+        layout.addWidget(self.empty_label, 1)
         layout.addLayout(bottom)
 
     def _add(self):
@@ -72,24 +96,35 @@ class _RuleList(QWidget):
             item = QListWidgetItem(rule["pattern"])
             item.setData(Qt.ItemDataRole.UserRole, rule["id"])
             self.list.addItem(item)
+        self.list.setVisible(bool(rules))
+        self.empty_label.setVisible(not rules)
         self.remove_button.setEnabled(False)
 
 
 class SpamSettingsDialog(QDialog):
     add_requested = Signal(str, str)      # pattern, "block" / "allow"
     remove_requested = Signal(int)        # rule id
-    ai_enabled_changed = Signal(bool)
-    threshold_changed = Signal(float)
+    filter_enabled_changed = Signal(bool)
+    threshold_changed = Signal(float)     # Points needed for Spam
+    recheck_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Spam filter")
-        self.setMinimumSize(520, 560)
+        self.setMinimumWidth(520)
 
-        heading = QLabel("Spam filter")
-        heading.setObjectName("mailSubject")
+        title = QLabel("Spam filter")
+        title.setObjectName("dialogTitle")
+        subtitle = QLabel("Choose which mail ends up in your Spam folder.")
+        subtitle.setObjectName("dialogSubtitle")
 
+        # --- Senders card ---
+        senders, senders_layout = _card()
+        senders_title = QLabel("Senders")
+        senders_title.setObjectName("cardTitle")
         self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.tabBar().setDrawBase(False)  # No dark line under the pill tabs
         self.lists = {}
         for name in ("block", "allow"):
             rule_list = _RuleList(name)
@@ -97,76 +132,106 @@ class SpamSettingsDialog(QDialog):
             rule_list.remove_requested.connect(self.remove_requested)
             self.lists[name] = rule_list
             self.tabs.addTab(rule_list, LIST_TITLES[name])
+        senders_layout.addWidget(senders_title)
+        senders_layout.addWidget(_muted("Your contacts and people you have written to are always allowed."))
+        senders_layout.addWidget(self.tabs, 1)
 
-        # --- AI filter ---
-        ai_box = QGroupBox("Automatic AI filter")
-        self.ai_check = QCheckBox("Check new mail with the AI model (runs offline on this computer)")
-        self.ai_check.toggled.connect(self.ai_enabled_changed)
-        self.ai_check.toggled.connect(lambda on: self.slider.setEnabled(on))
+        # --- Word filter card ---
+        words, words_layout = _card()
+        words_title = QLabel("Word filter")
+        words_title.setObjectName("cardTitle")
+        self.filter_check = QPushButton("On")
+        self.filter_check.setCheckable(True)
+        self.filter_check.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.filter_check.setToolTip("Turn the word filter on or off")
+        set_property(self.filter_check, "toggle")
+        self.filter_check.toggled.connect(self._on_toggled)
+        self.filter_check.toggled.connect(self.filter_enabled_changed)
+        header = QHBoxLayout()
+        header.addWidget(words_title)
+        header.addStretch(1)
+        header.addWidget(self.filter_check)
 
         self.slider = QSlider(Qt.Orientation.Horizontal)
-        self.slider.setRange(50, 99)
+        self.slider.setRange(int(MIN_THRESHOLD), int(MAX_THRESHOLD))
         self.slider.setSingleStep(1)
-        self.slider.setPageStep(5)
+        self.slider.setPageStep(1)
+        self.slider.setCursor(Qt.CursorShape.PointingHandCursor)
         self.threshold_label = QLabel()
+        self.threshold_label.setObjectName("badge")
         self.slider.valueChanged.connect(self._on_slider)
-        self.slider.sliderReleased.connect(lambda: self.threshold_changed.emit(self.slider.value() / 100))
+        self.slider.sliderReleased.connect(lambda: self.threshold_changed.emit(float(self.slider.value())))
         self.slider.valueChanged.connect(  # Keyboard changes (no drag) are saved right away
-            lambda v: None if self.slider.isSliderDown() else self.threshold_changed.emit(v / 100))
+            lambda v: None if self.slider.isSliderDown() else self.threshold_changed.emit(float(v)))
 
+        sensitivity = QHBoxLayout()
+        sensitivity.addWidget(QLabel("Mail goes to Spam at"))
+        sensitivity.addWidget(self.threshold_label)
+        sensitivity.addStretch(1)
         slider_row = QHBoxLayout()
-        slider_row.addWidget(QLabel("Sensitivity:"))
+        slider_row.setSpacing(10)
+        slider_row.addWidget(_muted("Strict"))
         slider_row.addWidget(self.slider, 1)
-        slider_row.addWidget(self.threshold_label)
+        slider_row.addWidget(_muted("Relaxed"))
 
-        self.status_label = QLabel()
-        self.status_label.setWordWrap(True)
-        note = QLabel("A mail goes to Spam when the model is at least this sure. Higher = fewer real mails "
-                      "in Spam, but more spam in the Inbox. The model only understands English, so mail "
-                      "in other languages is only checked against your lists and your mail server's own "
-                      "spam flag. Only new mail is checked.")
-        note.setWordWrap(True)
-        note.setStyleSheet(f"color: {theme.TEXT_MUTED};")
+        recheck = QPushButton(theme.icon("refresh"), "Re-check mail")
+        recheck.setToolTip("Sort Inbox and Spam again with the current settings. "
+                           "Mail you moved yourself stays where you put it.")
+        recheck.clicked.connect(self.recheck_requested)
+        recheck_row = QHBoxLayout()
+        recheck_row.addWidget(_muted("Only new mail is checked automatically."), 1)
+        recheck_row.addWidget(recheck)
 
-        ai_layout = QVBoxLayout(ai_box)
-        ai_layout.addWidget(self.ai_check)
-        ai_layout.addLayout(slider_row)
-        ai_layout.addWidget(self.status_label)
-        ai_layout.addWidget(note)
+        words_layout.addLayout(header)
+        words_layout.addWidget(_muted("Typical spam phrases in English and Danish give points. "
+                                      "One ordinary word is never enough on its own."))
+        words_layout.addSpacing(4)
+        words_layout.addLayout(sensitivity)
+        words_layout.addLayout(slider_row)
+        words_layout.addSpacing(4)
+        words_layout.addLayout(recheck_row)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.reject)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 18, 20, 16)
-        layout.setSpacing(12)
-        layout.addWidget(heading)
-        layout.addWidget(self.tabs, 1)
-        layout.addWidget(ai_box)
+        layout.setContentsMargins(24, 22, 24, 18)
+        layout.setSpacing(14)
+        heading = QVBoxLayout()
+        heading.setSpacing(2)
+        heading.addWidget(title)
+        heading.addWidget(subtitle)
+        layout.addLayout(heading)
+        layout.addWidget(senders, 1)
+        layout.addWidget(words)
         layout.addWidget(buttons)
 
     def _on_slider(self, value):
-        self.threshold_label.setText(f"{value}% sure")
+        self.threshold_label.setText(f"{value} points")
+
+    def _on_toggled(self, on):
+        self.filter_check.setText("On" if on else "Off")
+        self.slider.setEnabled(on)
+        self.threshold_label.setEnabled(on)
 
     def show_rules(self, rules):
-        for name, rule_list in self.lists.items():
-            rule_list.show_rules([r for r in rules if r["list"] == name])
+        for index, (name, rule_list) in enumerate(self.lists.items()):
+            mine = [r for r in rules if r["list"] == name]
+            rule_list.show_rules(mine)
+            self.tabs.setTabText(index, f"{LIST_TITLES[name]} ({len(mine)})" if mine else LIST_TITLES[name])
 
     def clear_input(self, list_name):
         self.lists[list_name].field.clear()
 
-    def set_ai(self, enabled, threshold, status, available):
-        for widget in (self.ai_check, self.slider):
+    def set_filter(self, enabled, threshold):
+        for widget in (self.filter_check, self.slider):
             widget.blockSignals(True)
-        self.ai_check.setChecked(enabled and available)
-        self.ai_check.setEnabled(available)
-        self.slider.setValue(round(threshold * 100))
-        self.slider.setEnabled(enabled and available)
-        for widget in (self.ai_check, self.slider):
+        self.filter_check.setChecked(enabled)
+        self.slider.setValue(round(threshold))
+        for widget in (self.filter_check, self.slider):
             widget.blockSignals(False)
+        self._on_toggled(enabled)
         self._on_slider(self.slider.value())
-        color = theme.AVOCADO if available else theme.TOMATO
-        self.status_label.setText(f'<span style="color:{color};">●</span> Model: {status}')
 
     def show_error(self, message):
         QMessageBox.warning(self, "Spam filter", message)

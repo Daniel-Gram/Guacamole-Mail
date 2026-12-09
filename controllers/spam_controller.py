@@ -3,9 +3,13 @@
 from PySide6.QtCore import QObject, Signal
 
 from mailFunctions.spam_filter import (
-    AI_ENABLED_KEY, AI_THRESHOLD_KEY, ai_enabled, ai_threshold, sender_address, shared_model,
+    WORD_FILTER_ENABLED_KEY, WORD_FILTER_THRESHOLD_KEY, classify, sender_address, word_filter_enabled,
+    word_filter_threshold,
 )
-from SQL.database import add_spam_rule, get_spam_rules, move_email, move_sender_mail, remove_spam_rule, set_setting
+from SQL.database import (
+    add_spam_rule, get_filtered_mail, get_spam_rules, move_email, move_sender_mail, refile_email, remove_spam_rule,
+    set_setting,
+)
 from views.spam_settings_dialog import SpamSettingsDialog
 
 
@@ -22,10 +26,10 @@ class SpamController(QObject):
         dialog = SpamSettingsDialog(self.parent_window)
         dialog.add_requested.connect(lambda pattern, name: self._add_rule(dialog, pattern, name))
         dialog.remove_requested.connect(lambda rule_id: self._remove_rule(dialog, rule_id))
-        dialog.ai_enabled_changed.connect(lambda on: set_setting(AI_ENABLED_KEY, "1" if on else "0"))
-        dialog.threshold_changed.connect(lambda value: set_setting(AI_THRESHOLD_KEY, f"{value:.2f}"))
-        model = shared_model()
-        dialog.set_ai(ai_enabled(), ai_threshold(), model.status(), model.available())
+        dialog.filter_enabled_changed.connect(lambda on: set_setting(WORD_FILTER_ENABLED_KEY, "1" if on else "0"))
+        dialog.threshold_changed.connect(lambda value: set_setting(WORD_FILTER_THRESHOLD_KEY, f"{value:g}"))
+        dialog.recheck_requested.connect(self.recheck_mail)
+        dialog.set_filter(word_filter_enabled(), word_filter_threshold())
         dialog.show_rules(get_spam_rules())
         dialog.exec()
         dialog.deleteLater()
@@ -62,6 +66,31 @@ class SpamController(QObject):
             where = "Spam" if list_name == "block" else "Inbox"
             extra = f" ({moved} {'mail' if moved == 1 else 'mails'} moved to {where})"
         self.status.emit(f"{verb} {pattern}{extra}.")
+
+    # --- Re-check -------------------------------------------------------------
+    def recheck_mail(self):
+        """Runs the filter again on Inbox and Spam (not on mail the user moved by hand) and moves what changed."""
+        to_spam = to_inbox = 0
+        try:
+            for row in get_filtered_mail():
+                is_spam, reason = classify({
+                    "from": row["sender"], "subject": row["subject"], "body": row["body"],
+                    "body_html": row["body_html"], "in_reply_to": row["in_reply_to"],
+                })
+                if is_spam and (row["folder"] != "Spam" or row["spam_reason"] != reason):
+                    refile_email(row["id"], "Spam", reason)
+                    to_spam += row["folder"] != "Spam"
+                elif not is_spam and row["folder"] == "Spam":
+                    refile_email(row["id"], "Inbox")
+                    to_inbox += 1
+        except Exception as exc:
+            self.status.emit(f"Could not re-check mail: {exc}")
+            return
+        self.changed.emit()
+        if to_spam or to_inbox:
+            self.status.emit(f"Re-checked: {to_spam} moved to Spam, {to_inbox} moved back to Inbox.")
+        else:
+            self.status.emit("Re-checked: nothing to move.")
 
     # --- From the mail menu ---------------------------------------------------
     def mark_as_spam(self, email, choice):

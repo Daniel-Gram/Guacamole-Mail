@@ -33,6 +33,3 @@ Thumbs.db
 
 # ___ Niels halløjsa ___
 nielsguide.md
-
-# --- Spam model (67 MB, made by scripts/export_spam_model.py) ---
-assets/spam_model/*.onnx

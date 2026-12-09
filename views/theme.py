@@ -516,4 +516,89 @@ QLabel#errorLabel {{
     padding: 8px 10px;
 }}
 QMessageBox QLabel {{ background: transparent; }}
+
+/* Settings cards (spam filter dialog) */
+QFrame#card {{
+    background: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: 12px;
+}}
+QFrame#card QLabel {{ background: transparent; }}
+QLabel#cardTitle {{
+    font-size: 15px;
+    font-weight: bold;
+}}
+QLabel#badge {{
+    background: {FLESH};
+    color: {AVOCADO_PRESSED};
+    border: 1px solid {FLESH_BORDER};
+    border-radius: 10px;
+    padding: 2px 10px;
+    font-weight: bold;
+}}
+QLabel#badge:disabled {{
+    background: {CREAM};
+    color: {TEXT_MUTED};
+    border-color: {BORDER};
+}}
+QWidget#tabPage {{ background: transparent; }}
+
+/* On/off switch: a checkable button */
+QPushButton[toggle="true"] {{
+    min-width: 46px;
+    padding: 4px 12px;
+    border-radius: 13px;
+    color: {TEXT_MUTED};
+    font-weight: bold;
+}}
+QPushButton[toggle="true"]:checked {{
+    background: {AVOCADO};
+    border-color: {AVOCADO};
+    color: white;
+}}
+QPushButton[toggle="true"]:checked:hover {{ background: {AVOCADO_HOVER}; }}
+
+/* Tabs, drawn as pills */
+QTabWidget::pane {{
+    border: none;
+    background: transparent;
+    top: 6px;
+}}
+QTabBar::tab {{
+    background: {CREAM};
+    color: {TEXT_MUTED};
+    border: 1px solid {BORDER};
+    border-radius: 14px;
+    padding: 5px 14px;
+    margin-right: 6px;
+}}
+QTabBar::tab:hover {{ border-color: {AVOCADO}; color: {TEXT}; }}
+QTabBar::tab:selected {{
+    background: {FLESH};
+    border-color: {FLESH_BORDER};
+    color: {AVOCADO_PRESSED};
+    font-weight: bold;
+}}
+
+/* Sliders */
+QSlider::groove:horizontal {{
+    height: 6px;
+    background: {BORDER};
+    border-radius: 3px;
+}}
+QSlider::sub-page:horizontal {{
+    background: {AVOCADO};
+    border-radius: 3px;
+}}
+QSlider::handle:horizontal {{
+    background: {SURFACE};
+    border: 2px solid {AVOCADO};
+    width: 14px;
+    height: 14px;
+    margin: -6px 0;
+    border-radius: 9px;
+}}
+QSlider::handle:horizontal:hover {{ background: {FLESH}; }}
+QSlider::sub-page:horizontal:disabled {{ background: {SIDEBAR_MUTED}; }}
+QSlider::handle:horizontal:disabled {{ border-color: {SIDEBAR_MUTED}; }}
 """

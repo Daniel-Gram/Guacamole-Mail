@@ -97,8 +97,8 @@ def _parse_message(raw_bytes, msg_id, db_folder, email_sent):
       "folder": db_folder,
       "email_sent": email_sent,
       "attachments": _attachments(msg, (plain_part, html_part), body_html),
-      # The provider's own spam verdict, used by the spam filter
-      "spam_headers": {name: str(msg.get(name, "")) for name in ("X-Spam-Flag", "X-Spam-Status")},
+      # Which mail this answers: a reply to one of our own mails is never spam
+      "in_reply_to": str(msg.get("In-Reply-To", "")).strip().strip("<>"),
   }
 
 

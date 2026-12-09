@@ -58,12 +58,12 @@ class Mailbox:
         return [e for e in self.emails if e.folder == self.folder and e.matches(self.query)]
 
     def counts(self) -> Dict[str, int]:
-        """Badge numbers per folder: unread inbox/custom mail and outbox mail waiting to be sent."""
+        """Badge numbers per folder: unread inbox/spam/custom mail and outbox mail waiting to be sent."""
         result = {
             "Inbox": sum(1 for e in self.emails if e.folder == "Inbox" and e.is_unread),
             "Drafts": sum(1 for e in self.emails if e.is_draft),
             "Outbox": sum(1 for e in self.emails if e.folder == "Outbox" and not e.sent),
-            "Spam": 0,
+            "Spam": sum(1 for e in self.emails if e.folder == "Spam" and e.is_unread),
             "Trash": 0,
         }
         for folder in self.custom_folders:
@@ -78,6 +78,14 @@ class Mailbox:
         if email.is_draft:
             return ["Trash"]
         return [f for f in self.all_folders() if f not in (email.folder, "Outbox", "Drafts")]
+
+    def spam_action(self, email: Email) -> Optional[str]:
+        """Spam menu item for a mail: "not_spam" in Spam, "spam" for received mail elsewhere, None otherwise."""
+        if email.is_spam:
+            return "not_spam"
+        if email.is_outgoing or email.folder == "Trash":
+            return None
+        return "spam"
 
     def folder_email_count(self, folder: str) -> int:
         return sum(1 for e in self.emails if e.folder == folder)

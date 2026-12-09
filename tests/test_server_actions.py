@@ -16,10 +16,11 @@ def setup_test_db(tmp_path, monkeypatch):
 class FakeIMAPClient:
     """Folders map name -> {uid: message_id}. Records the write calls."""
 
-    def __init__(self, capabilities=(b"MOVE", b"UIDPLUS"), trash="[Gmail]/Trash", sent="[Gmail]/Sent Mail"):
+    def __init__(self, capabilities=(b"MOVE", b"UIDPLUS"), trash="[Gmail]/Trash", sent="[Gmail]/Sent Mail",
+                 junk="[Gmail]/Spam"):
         self.caps = tuple(capabilities)
-        self.special = {b"\\Trash": trash, b"\\Sent": sent}
-        self.folders = {"INBOX": {}, trash: {}, sent: {}}
+        self.special = {b"\\Trash": trash, b"\\Sent": sent, b"\\Junk": junk}
+        self.folders = {"INBOX": {}, trash: {}, sent: {}, junk: {}}
         self.selected = None
         self.calls = []
         self.next_uid = 100
@@ -65,10 +66,10 @@ class FakeIMAPClient:
         return self.next_uid
 
 
-def _server_mail(client, message_id, folder="INBOX"):
+def _server_mail(client, message_id, folder="INBOX", role="INBOX", local_folder="Inbox"):
     client.folders[folder][len(client.folders[folder]) + 1] = message_id
-    database.save_email({"message_id": message_id, "subject": message_id, "folder": "Inbox",
-                         "server_folder": "INBOX"})
+    database.save_email({"message_id": message_id, "subject": message_id, "folder": local_folder,
+                         "server_folder": role})
     return next(m["id"] for m in database.get_saved_emails() if m["message_id"] == message_id)
 
 
@@ -181,3 +182,29 @@ def test_sync_links_sent_mail_and_tags_new_mail():
     rows = {m["message_id"]: m["server_folder"] for m in database.get_saved_emails()}
     # Both of our own sent mails are linked, even though they were already stored locally
     assert rows == {earlier["message_id"]: "SENT", local["message_id"]: "SENT", "new@x": "SENT"}
+
+
+# --- Mail from the server's spam folder (server_folder 'JUNK') ------------------------
+def test_trash_moves_junk_mail_from_the_server_spam_folder_to_trash():
+    client = FakeIMAPClient()
+    ID = _server_mail(client, "j1", folder="[Gmail]/Spam", role="JUNK", local_folder="Spam")
+    database.move_email(ID, "Trash")
+    assert [(a["kind"], a["source"], a["target"]) for a in database.get_pending_actions()] == [("trash", "JUNK", "TRASH")]
+    assert apply_pending_actions(client) == []
+    assert client.calls == [("move", "[Gmail]/Spam", "[Gmail]/Trash")]
+    assert list(client.folders["[Gmail]/Trash"].values()) == ["j1"]
+
+
+def test_delete_removes_junk_mail_from_the_server_spam_folder():
+    client = FakeIMAPClient()
+    ID = _server_mail(client, "j1", folder="[Gmail]/Spam", role="JUNK", local_folder="Inbox")
+    database.delete_email(ID)
+    assert apply_pending_actions(client) == []
+    assert client.folders["[Gmail]/Spam"] == {}
+
+
+def test_moving_junk_mail_between_local_folders_stays_local():
+    client = FakeIMAPClient()
+    ID = _server_mail(client, "j1", folder="[Gmail]/Spam", role="JUNK", local_folder="Spam")
+    database.move_email(ID, "Inbox")
+    assert database.get_pending_actions() == []

@@ -1,7 +1,7 @@
 """Carries out deletes on the mail server that were queued in the pending_actions table."""
 
 from imapclient import IMAPClient
-from imapclient.imapclient import SENT, TRASH
+from imapclient.imapclient import JUNK, SENT, TRASH
 
 from mailFunctions.inbox import _ssl_context
 from SQL.database import fail_action, finish_action, get_credentials, get_pending_actions
@@ -14,10 +14,10 @@ class ServerActionError(Exception):
 
 
 def _folder_name(client, role):
-    """Turns a role ('INBOX', 'SENT', 'TRASH') into this server's folder name."""
+    """Turns a role ('INBOX', 'SENT', 'TRASH', 'JUNK') into this server's folder name."""
     if role == "INBOX":
         return "INBOX"
-    special = {"SENT": SENT, "TRASH": TRASH}.get(role)
+    special = {"SENT": SENT, "TRASH": TRASH, "JUNK": JUNK}.get(role)
     name = client.find_special_folder(special) if special else None
     if not name:
         raise ServerActionError(f"The server has no {role.title()} folder")
@@ -63,13 +63,20 @@ def apply_action(client, action):
         raise ServerActionError(f"Unknown action: {action['kind']}")
 
 
-def apply_pending_actions(client):
+def _never_stop():
+    return False
+
+
+def apply_pending_actions(client, should_stop=_never_stop):
     """
     Works through the queue, oldest first. Failed actions stay queued and are retried on the next
     sync; after MAX_ATTEMPTS they are dropped. Returns the error messages of this run.
+    When should_stop() turns True the rest of the queue is left for the next sync.
     """
     errors = []
     for action in get_pending_actions():
+        if should_stop():
+            break
         try:
             apply_action(client, action)
         except Exception as exc:
@@ -84,13 +91,13 @@ def apply_pending_actions(client):
     return errors
 
 
-def process_pending_actions():
+def process_pending_actions(should_stop=_never_stop):
     """Connects and runs the queue. Does nothing (no login) when the queue is empty."""
-    if not get_pending_actions():
+    if should_stop() or not get_pending_actions():
         return []
     creds = get_credentials()
     if not creds:
         return []
     with IMAPClient(creds["host_imap"], ssl=True, ssl_context=_ssl_context(), use_uid=True, timeout=30) as client:
         client.login(creds["mail_user"], creds["password"])
-        return apply_pending_actions(client)
+        return apply_pending_actions(client, should_stop)

@@ -32,6 +32,7 @@ class Email:
     message_id: str = ""
     in_reply_to: str = ""
     attachment_count: int = 0  # Files listed with the mail (inline images not counted)
+    spam_reason: str = ""  # Why the spam filter put it in Spam ('' if it didn't)
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "Email":
@@ -52,6 +53,7 @@ class Email:
             message_id=row.get("message_id") or "",
             in_reply_to=row.get("in_reply_to") or "",
             attachment_count=row.get("attachment_count") or 0,
+            spam_reason=row.get("spam_reason") or "",
         )
 
     @property
@@ -62,6 +64,10 @@ class Email:
     @property
     def is_draft(self) -> bool:
         return self.folder == "Drafts"
+
+    @property
+    def is_spam(self) -> bool:
+        return self.folder == "Spam"
 
     @property
     def is_unread(self) -> bool:

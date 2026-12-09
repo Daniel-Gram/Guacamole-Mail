@@ -43,12 +43,13 @@ def init_db():
             "bcc TEXT DEFAULT ''",
             "body_html TEXT DEFAULT ''",
             "email_sent BOOL DEFAULT 0",
+            "spam_reason TEXT DEFAULT ''",  # Why the spam filter put it in Spam ('' = not filtered)
         ):
             try:
                 conn.execute(f"ALTER TABLE emails ADD COLUMN {col}")
             except sqlite3.OperationalError:
                 pass  # The column already exists
-        # server_folder: where the mail lives on the server ('INBOX', 'SENT', 'TRASH'),
+        # server_folder: where the mail lives on the server ('INBOX', 'SENT', 'TRASH', 'JUNK'),
         # or '' if it only exists on this computer (unsent mail, local copies).
         try:
             conn.execute("ALTER TABLE emails ADD COLUMN server_folder TEXT DEFAULT ''")
@@ -112,6 +113,23 @@ def init_db():
             )
         """)
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS contacts_email ON contacts (lower(email)) WHERE email != ''")
+        # Spam filter lists. pattern is an address (anna@x.com) or a whole domain (@x.com).
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS spam_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                pattern TEXT NOT NULL,
+                list TEXT NOT NULL CHECK (list IN ('block', 'allow')),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS spam_rules_pattern ON spam_rules (lower(pattern))")
+        # Simple key/value app settings (e.g. the AI spam filter's on/off and threshold)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
         conn.commit()
     # Only the file owner may read the database, since it contains the password.
     os.chmod(DB_PATH, 0o600)
@@ -124,8 +142,8 @@ def save_email(email_data: Dict[str, Any]) -> bool:
     """
     with get_db() as conn:
         cur = conn.execute("""
-            INSERT OR IGNORE INTO emails (message_id, in_reply_to, sender, recipient, cc, bcc, subject, date_str, body, body_html, folder, mark_read, email_sent, server_folder)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT OR IGNORE INTO emails (message_id, in_reply_to, sender, recipient, cc, bcc, subject, date_str, body, body_html, folder, mark_read, email_sent, server_folder, spam_reason)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             email_data.get("message_id"),
             email_data.get("in_reply_to", ""),
@@ -141,6 +159,7 @@ def save_email(email_data: Dict[str, Any]) -> bool:
             0,
             email_data.get("email_sent", 0),
             email_data.get("server_folder", ""),
+            email_data.get("spam_reason", ""),
         ))
         is_new = cur.rowcount > 0
         if is_new:
@@ -249,7 +268,7 @@ def set_read(ID, read: bool):
 def _move_row_to_folder(conn, row, folder: str):
     """Moves an email row to folder, keeping server Trash/restore actions in sync."""
     server_folder = row["server_folder"] or ""
-    if folder == "Trash" and server_folder in ("INBOX", "SENT"):
+    if folder == "Trash" and server_folder in ("INBOX", "SENT", "JUNK"):
         # Also move it to the server's Trash
         _enqueue(conn, "trash", row["message_id"], server_folder, "TRASH")
         server_folder = "TRASH"
@@ -257,12 +276,14 @@ def _move_row_to_folder(conn, row, folder: str):
         # Taken out of Trash: put it back where it came from on the server
         server_folder = "SENT" if row["email_sent"] else "INBOX"
         _enqueue(conn, "restore", row["message_id"], "TRASH", server_folder)
+    # Leaving Spam (or being put there by hand) clears the filter's old reason
     conn.execute("""
         UPDATE emails
         SET mark_read = CASE WHEN folder = 'Outbox' THEN 1 ELSE mark_read END,
+            spam_reason = CASE WHEN ? = 'Spam' THEN spam_reason ELSE '' END,
             folder = ?, server_folder = ?
         WHERE id = ?
-    """, (folder, server_folder, row["id"]))
+    """, (folder, folder, server_folder, row["id"]))
 
 
 def move_email(ID, folder: str):
@@ -585,3 +606,96 @@ def delete_folder(name: str) -> int:
         conn.execute("DELETE FROM folders WHERE id = ?", (row["id"],))
         conn.commit()
         return len(emails)
+
+
+# --- Spam filter lists and settings --------------------------------------------
+SPAM_LISTS = ("block", "allow")
+
+
+def normalize_spam_pattern(pattern: str) -> str:
+    """
+    Cleans up a list entry: "Anna <Anna@X.com>" -> "anna@x.com", "x.com" or "@X.com" -> "@x.com".
+    Raises ValueError if it is neither an address nor a domain.
+    """
+    from email.utils import parseaddr
+    text = (pattern or "").strip()
+    addr = (parseaddr(text)[1] or text).strip().lower()
+    if not addr or " " in addr:
+        raise ValueError("Enter an email address (anna@example.com) or a domain (@example.com).")
+    if "@" not in addr:
+        addr = "@" + addr  # A bare domain
+    local, _, domain = addr.rpartition("@")
+    if "." not in domain or domain.startswith(".") or domain.endswith(".") or "@" in local:
+        raise ValueError("Enter an email address (anna@example.com) or a domain (@example.com).")
+    return addr
+
+
+def get_spam_rules(list_name: str | None = None) -> List[Dict[str, Any]]:
+    """Rules sorted by pattern; only one list ('block' or 'allow') if list_name is given."""
+    init_db()
+    with get_db() as conn:
+        if list_name:
+            rows = conn.execute("SELECT * FROM spam_rules WHERE list = ? ORDER BY pattern", (list_name,))
+        else:
+            rows = conn.execute("SELECT * FROM spam_rules ORDER BY list, pattern")
+        return [dict(row) for row in rows]
+
+
+def add_spam_rule(pattern: str, list_name: str) -> str:
+    """
+    Puts a sender or domain on the block or allow list and returns the saved pattern.
+    A pattern is on at most one list, so adding it to one list takes it off the other.
+    """
+    if list_name not in SPAM_LISTS:
+        raise ValueError(f"Unknown list: {list_name}")
+    clean = normalize_spam_pattern(pattern)
+    init_db()
+    with get_db() as conn:
+        conn.execute("DELETE FROM spam_rules WHERE lower(pattern) = ?", (clean,))
+        conn.execute("INSERT INTO spam_rules (pattern, list) VALUES (?, ?)", (clean, list_name))
+        conn.commit()
+    return clean
+
+
+def remove_spam_rule(ID):
+    with get_db() as conn:
+        conn.execute("DELETE FROM spam_rules WHERE id = ?", (ID,))
+        conn.commit()
+
+
+def clear_spam_rules():
+    with get_db() as conn:
+        conn.execute("DELETE FROM spam_rules")
+        conn.commit()
+
+
+def move_sender_mail(pattern: str, from_folder: str, to_folder: str, reason: str = "") -> int:
+    """
+    Moves every mail from a sender (or domain) out of one folder into another, e.g. Inbox -> Spam after
+    blocking them. Returns how many moved. reason is stored as spam_reason when moving into Spam.
+    """
+    from mailFunctions.spam_filter import match_sender  # Lazy: avoids an import cycle
+    clean = normalize_spam_pattern(pattern)
+    with get_db() as conn:
+        rows = conn.execute("SELECT * FROM emails WHERE folder = ? ORDER BY id", (from_folder,)).fetchall()
+        moved = [row for row in rows if match_sender(row["sender"], [clean])]
+        for row in moved:
+            _move_row_to_folder(conn, row, to_folder)
+            if to_folder == "Spam" and reason:
+                conn.execute("UPDATE emails SET spam_reason = ? WHERE id = ?", (reason, row["id"]))
+        conn.commit()
+        return len(moved)
+
+
+def get_setting(key: str, default: str = "") -> str:
+    init_db()
+    with get_db() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else default
+
+
+def set_setting(key: str, value) -> None:
+    init_db()
+    with get_db() as conn:
+        conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, str(value)))
+        conn.commit()

@@ -39,7 +39,7 @@ class MailWorker(QThread):
                 break
             try:
                 # Deletes made in the app, carried out on the server
-                for message in process_pending_actions():
+                for message in process_pending_actions(self.isInterruptionRequested):
                     self.error.emit(f"Could not delete on the server: {message}")
             except Exception as exc:
                 self.error.emit(f"Could not delete on the server: {exc}")
@@ -47,8 +47,9 @@ class MailWorker(QThread):
             if self.isInterruptionRequested():
                 break
             try:
-                check_for_new_email()
-                self.synced.emit()
+                # Returns False when stopped early (closing / logging out)
+                if check_for_new_email(self.isInterruptionRequested):
+                    self.synced.emit()
             except Exception as exc:
                 self.error.emit(f"Could not check for new mail: {exc}")
 

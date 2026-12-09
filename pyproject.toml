@@ -9,7 +9,10 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "imapclient>=4.1.0",
+    "numpy>=2.5.5",
+    "onnxruntime>=1.32.0",
     "pyside6>=6.11.2",
+    "tokenizers>=0.23.3",
     "truststore>=0.10.5",
 ]
 
@@ -24,7 +27,25 @@ build-backend = "uv_build"
 dev = [
     "pytest>=9.2.0",
 ]
+export = [
+    "onnx>=1.23.2",
+    "torch>=2.15.0",
+    "transformers>=5.27.0",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+
+# Only for scripts/export_spam_model.py (a one-off developer step), never needed by the app itself:
+#   uv run --group export python scripts/export_spam_model.py
+[tool.uv]
+default-groups = ["dev"]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform != 'darwin'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

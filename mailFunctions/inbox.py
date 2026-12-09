@@ -1,5 +1,5 @@
 from imapclient import IMAPClient
-from imapclient.imapclient import SENT
+from imapclient.imapclient import JUNK, SENT
 import email
 import mimetypes
 import re
@@ -9,6 +9,7 @@ import truststore
 from SQL.database import save_email, get_credentials, known_message_ids, mark_on_server
 from email.utils import parsedate_to_datetime
 from models.attachment import safe_filename
+from mailFunctions.spam_filter import classify
 
 
 def _ssl_context():
@@ -94,6 +95,8 @@ def _parse_message(raw_bytes, msg_id, db_folder, email_sent):
       "folder": db_folder,
       "email_sent": email_sent,
       "attachments": _attachments(msg, (plain_part, html_part), body_html),
+      # The provider's own spam verdict, used by the spam filter
+      "spam_headers": {name: str(msg.get(name, "")) for name in ("X-Spam-Flag", "X-Spam-Status")},
   }
 
 
@@ -110,10 +113,15 @@ def _message_id_from_header(fetched, uid):
   return str(uid)
 
 
-def _sync_folder(client, imap_folder, db_folder, email_sent, role):
+def _never_stop():
+  return False
+
+
+def _sync_folder(client, imap_folder, db_folder, email_sent, role, should_stop=_never_stop):
   """
   Fetches the 50 newest mails of an IMAP folder into a local DB folder. Returns how many were new.
   role ('INBOX' or 'SENT') is stored as server_folder, so a delete can find the mail on the server.
+  should_stop is checked between mails; each mail is saved on its own, so stopping early is safe.
   """
   client.select_folder(imap_folder, readonly=True)
 
@@ -126,6 +134,8 @@ def _sync_folder(client, imap_folder, db_folder, email_sent, role):
   headers = client.fetch(recent_ids, [HEADER_FETCH])
   message_ids = {uid: _message_id_from_header(headers.get(uid, {}), uid) for uid in recent_ids}
   known = known_message_ids(message_ids.values())
+  if should_stop():
+    return 0
 
   # Step 2: download the full message (with attachments) only for mail we don't have yet
   new_uids = []
@@ -138,13 +148,29 @@ def _sync_folder(client, imap_folder, db_folder, email_sent, role):
 
   new_saved = 0
   for start in range(0, len(new_uids), DOWNLOAD_BATCH):
+    if should_stop():
+      break
     batch = new_uids[start:start + DOWNLOAD_BATCH]
     response = client.fetch(batch, ["RFC822"])
     for uid in batch:
+      if should_stop():
+        return new_saved
       if uid not in response:
         continue  # Deleted on the server in the meantime
       parsed_mail = _parse_message(response[uid][b"RFC822"], uid, db_folder, email_sent)
       parsed_mail["server_folder"] = role
+      if role in ("INBOX", "JUNK"):
+        # New incoming mail goes through our spam filter, also mail the server put in its own spam
+        # folder (we decide ourselves). Only the local folder changes: the server copy stays where it
+        # is (server_folder), so Trash/delete still work on it.
+        try:
+          is_spam, reason = classify(parsed_mail)
+        except Exception as exc:
+          print(f"Spam filter failed, keeping the mail in Inbox: {exc}")
+          is_spam, reason = False, ""
+        if is_spam:
+          parsed_mail["folder"] = "Spam"
+          parsed_mail["spam_reason"] = reason
       if save_email(parsed_mail):
         new_saved += 1
       else:
@@ -153,21 +179,39 @@ def _sync_folder(client, imap_folder, db_folder, email_sent, role):
   return new_saved
 
 
-def check_for_new_email():
+def check_for_new_email(should_stop=_never_stop):
+  """Syncs INBOX, Sent and the server's spam folder. Returns False if should_stop() cut it short."""
+  if should_stop():
+    return False
   creds = get_credentials()
   if not creds:
-    return
+    return True
 
   with IMAPClient(creds["host_imap"], ssl=True, ssl_context=_ssl_context(), use_uid=True, timeout=30) as client:
     client.login(creds["mail_user"], creds["password"])
 
-    new_inbox = _sync_folder(client, "INBOX", "Inbox", 0, "INBOX")
+    new_inbox = _sync_folder(client, "INBOX", "Inbox", 0, "INBOX", should_stop)
+    if should_stop():
+      return False
 
     # The Sent folder has different names per provider ("Sent", "[Gmail]/Sent Mail", ...)
     new_sent = 0
     sent_folder = client.find_special_folder(SENT)
     if sent_folder:
       # Stored as "Outbox" (shown as "Sent") with email_sent=1 so it is never re-sent.
-      new_sent = _sync_folder(client, sent_folder, "Outbox", 1, "SENT")
+      new_sent = _sync_folder(client, sent_folder, "Outbox", 1, "SENT", should_stop)
+    if should_stop():
+      return False
 
-    print(f"Sync finished: {new_inbox} new inbox mails, {new_sent} new sent mails saved.")
+    # The server's own spam folder ("[Gmail]/Spam", "Junk", ...). We don't trust its verdict: every
+    # new mail from it goes through our spam filter and lands in Inbox or Spam like any other mail.
+    new_junk = 0
+    junk_folder = client.find_special_folder(JUNK)
+    if junk_folder:
+      new_junk = _sync_folder(client, junk_folder, "Inbox", 0, "JUNK", should_stop)
+    if should_stop():
+      return False
+
+    print(f"Sync finished: {new_inbox} new inbox mails, {new_junk} new mails from the server's spam folder, "
+          f"{new_sent} new sent mails saved.")
+    return True

@@ -11,6 +11,8 @@ from PySide6.QtWidgets import QApplication
 from controllers.compose_controller import ComposeController
 from controllers.contacts_controller import ContactsController
 from controllers.login_controller import LoginController
+from controllers.spam_controller import SpamController
+from mailFunctions.spam_filter import sender_address
 from models import account
 from models.email import Email
 from models.mailbox import FOLDERS, ROOT_FOLDER, Mailbox
@@ -59,6 +61,11 @@ class MainController(QObject):
         self.contacts.status.connect(lambda text: self.view.show_status(text, 5000))
         self.view.contacts_requested.connect(self.open_contacts)
         self.view.new_contact_requested.connect(lambda: self.contacts.add_contact())
+
+        self.spam = SpamController(self.view)
+        self.spam.status.connect(lambda text: self.view.show_status(text, 5000))
+        self.spam.changed.connect(self._reload)
+        self.view.spam_settings_requested.connect(self.spam.open_settings)
 
         self.view.set_account(account.current_user())
         self.reload_folders()
@@ -288,7 +295,8 @@ class MainController(QObject):
             name, addr, existing = who
             contact_item = ("edit", existing["name"] or addr) if existing else ("add", name or addr)
         choice = self.view.show_mail_menu(global_pos, email, self.mailbox.target_folders(email),
-                                          self.mailbox.can_delete_permanently(email), contact_item)
+                                          self.mailbox.can_delete_permanently(email), contact_item,
+                                          self.mailbox.spam_action(email))
         if choice is None:
             return
         kind, value = choice
@@ -300,6 +308,14 @@ class MainController(QObject):
             self.copy(email, value)
         elif kind == "delete":
             self.delete(email)
+        elif kind in ("spam", "not_spam"):
+            how = self.view.ask_spam_choice(kind, sender_address(email.sender))
+            if how is None:
+                return
+            if kind == "spam":
+                self.spam.mark_as_spam(email, how)
+            else:
+                self.spam.mark_not_spam(email, how)
         elif kind == "contact" and who is not None:
             name, addr, existing = who
             if existing:
@@ -508,9 +524,10 @@ class MainController(QObject):
                 self.compose.close()
 
         if self.worker is not None and self.worker.isRunning():
-            # The window closes once the thread has finished (see on_worker_finished)
+            # Hide right away so closing feels instant; the app quits once the thread
+            # has stopped (see on_worker_finished). It stops at the next mail, not the next sync step.
             self.worker.requestInterruption()
-            self.view.set_finishing()
+            self.view.hide()
         else:
             self._close_view()
 
@@ -522,3 +539,5 @@ class MainController(QObject):
         self.view.allow_close()
         # Close on the next event-loop turn, not from inside the current closeEvent
         QTimer.singleShot(0, self.view.close)
+        # A hidden window closing doesn't always trigger quit-on-last-window-closed, so quit explicitly
+        QTimer.singleShot(0, QApplication.quit)

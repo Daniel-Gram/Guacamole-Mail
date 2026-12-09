@@ -65,6 +65,7 @@ class MainWindow(QMainWindow):
     reply_requested = Signal(bool)
     forward_requested = Signal()
     refresh_requested = Signal()
+    spam_settings_requested = Signal()
     logout_requested = Signal()
     close_requested = Signal()
 
@@ -413,6 +414,8 @@ class MainWindow(QMainWindow):
         self.refresh_action.setShortcuts([QKeySequence("F5"), QKeySequence("Ctrl+R")])
         self.new_folder_action = QAction(theme.icon("folder_plus"), "New folder…", self)
         self.new_folder_action.setShortcut(QKeySequence("Ctrl+Shift+N"))
+        self.spam_settings_action = QAction(theme.icon("spam"), "Spam filter…", self)
+        self.spam_settings_action.triggered.connect(self.spam_settings_requested)
         self.ui.actionLogout.setText("Log out")
         self.ui.actionLogout.setIcon(theme.icon("logout"))
         exit_action = QAction("Quit", self)
@@ -432,6 +435,7 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.forward_action)
         file_menu.addAction(self.refresh_action)
         file_menu.addAction(self.new_folder_action)
+        file_menu.addAction(self.spam_settings_action)
         file_menu.addSeparator()
         file_menu.addAction(self.animation_action)
         file_menu.addSeparator()
@@ -671,11 +675,14 @@ class MainWindow(QMainWindow):
         if index.isValid():
             self.mail_menu_requested.emit(index.row(), table.viewport().mapToGlobal(pos))
 
-    def show_mail_menu(self, global_pos, email, target_folders, can_delete=False, contact_item=None):
+    def show_mail_menu(self, global_pos, email, target_folders, can_delete=False, contact_item=None,
+                       spam_item=None):
         """
         Shows the right-click menu for one mail and returns what the user picked:
-        ("read", bool), ("move", folder), ("copy", folder), ("delete", None), ("contact", None) or None.
+        ("read", bool), ("move", folder), ("copy", folder), ("delete", None), ("contact", None),
+        ("spam", None), ("not_spam", None) or None.
         contact_item: ("add", name) or ("edit", name) for the sender/recipient, or None.
+        spam_item: "spam" (offer "Mark as spam"), "not_spam" (offer "Not spam") or None.
         """
         menu = QMenu(self)
         if not email.is_outgoing:
@@ -693,6 +700,10 @@ class MainWindow(QMainWindow):
             delete = menu.addAction(theme.icon("trash", theme.TOMATO), "Delete permanently…")
             delete.setData(("delete", None))
             delete.setShortcut(QKeySequence.StandardKey.Delete)
+        if spam_item == "spam":
+            menu.addAction(theme.icon("spam"), "Mark as spam…").setData(("spam", None))
+        elif spam_item == "not_spam":
+            menu.addAction(theme.icon("inbox"), "Not spam…").setData(("not_spam", None))
         builtin_targets = [f for f in target_folders if f in self.folder_buttons]
         custom_targets = [f for f in target_folders if f not in self.folder_buttons]
         for title, kind in (("Move to", "move"), ("Copy to", "copy")):
@@ -717,6 +728,36 @@ class MainWindow(QMainWindow):
         chosen = menu.exec(global_pos)
         menu.deleteLater()
         return chosen.data() if chosen is not None else None
+
+    def ask_spam_choice(self, kind, sender_addr):
+        """
+        After "Mark as spam" (kind "spam") or "Not spam" (kind "not_spam"): also block/allow the sender?
+        Returns "move", "sender", "domain" or None (cancelled).
+        """
+        domain = sender_addr.rpartition("@")[2] if "@" in sender_addr else ""
+        if kind == "spam":
+            box = QMessageBox(QMessageBox.Icon.Question, "Mark as spam",
+                              "Move this mail to Spam?\n\nYou can also block the sender, so their future "
+                              "mail (and mail already in your Inbox) goes straight to Spam.", parent=self)
+            options = [("move", "Just move it")]
+            if sender_addr:
+                options.append(("sender", f"Block {sender_addr}"))
+            if domain:
+                options.append(("domain", f"Block all of @{domain}"))
+        else:
+            box = QMessageBox(QMessageBox.Icon.Question, "Not spam",
+                              "Move this mail back to the Inbox?\n\nYou can also always allow the sender, so "
+                              "their mail never goes to Spam.", parent=self)
+            options = [("move", "Just move it")]
+            if sender_addr:
+                options.append(("sender", f"Always allow {sender_addr}"))
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        buttons = {box.addButton(text, QMessageBox.ButtonRole.AcceptRole): key for key, text in options}
+        cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(next(b for b, k in buttons.items() if k == ("sender" if sender_addr else "move")))
+        box.setEscapeButton(cancel)
+        box.exec()
+        return buttons.get(box.clickedButton())
 
     def set_empty_trash(self, visible, enabled):
         self.empty_trash_button.setVisible(visible)
@@ -825,6 +866,10 @@ class MainWindow(QMainWindow):
         if email.bcc:
             meta.append(field("Bcc", email.bcc))
         meta.append(field("Date", full_date(email.date)))
+        if email.is_spam:
+            why = f": {_html.escape(email.spam_reason)}" if email.spam_reason else ""
+            meta.append(f'<span style="color:{theme.TOMATO};">Marked as spam{why}. '
+                        'Right-click the mail and choose “Not spam” if this is wrong.</span>')
 
         too_big = too_big_for_html(email.body_html)
         if too_big:
@@ -940,10 +985,6 @@ class MainWindow(QMainWindow):
     def allow_close(self):
         """Called by the controller once it is safe to close (background work stopped)."""
         self._close_allowed = True
-
-    def set_finishing(self):
-        self.setEnabled(False)
-        self.show_status("Finishing up…")
 
     def closeEvent(self, event):
         # The controller decides when it is safe to close

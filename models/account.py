@@ -6,7 +6,9 @@ import ssl
 from typing import Optional
 
 from mailFunctions.inbox import verify_login
-from SQL.database import clear_contacts, clear_credentials, clear_emails, get_credentials, save_credentials
+from SQL.database import (
+    clear_contacts, clear_credentials, clear_emails, clear_spam_rules, get_credentials, save_credentials,
+)
 
 
 class LoginError(Exception):
@@ -39,7 +41,8 @@ def current_user() -> Optional[str]:
 
 
 def sign_out():
-    """Removes the saved login and all mail, folders and contacts stored on this computer."""
+    """Removes the saved login and all mail, folders, contacts and spam lists stored on this computer."""
     clear_credentials()
     clear_emails()
     clear_contacts()
+    clear_spam_rules()

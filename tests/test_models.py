@@ -10,7 +10,7 @@ from models import account
 from models.email import Email
 from models.mailbox import Mailbox
 from models.providers import suggest_servers
-from views.formatting import friendly_date, full_date
+from views.formatting import format_shortcut, friendly_date, full_date
 
 
 @pytest.fixture(autouse=True)
@@ -270,3 +270,17 @@ def test_friendly_date():
 
 def test_full_date():
     assert full_date("2026-11-11 19:18:00") == "Wed, Nov 11, 2026 at 19:18"
+
+
+def test_format_shortcut_per_platform():
+    # macOS uses Cmd, Option, Return
+    assert format_shortcut("Ctrl+F", "darwin") == "Cmd+F"
+    assert format_shortcut("Ctrl+Alt+R", "darwin") == "Cmd+Option+R"
+    assert format_shortcut("Ctrl+Shift+F", "darwin") == "Cmd+Shift+F"
+    assert format_shortcut("Ctrl+Enter", "darwin") == "Cmd+Return"
+    # Windows and Linux keep Ctrl, Alt, Enter
+    for plat in ("win32", "linux"):
+        assert format_shortcut("Ctrl+F", plat) == "Ctrl+F"
+        assert format_shortcut("Ctrl+Alt+R", plat) == "Ctrl+Alt+R"
+        assert format_shortcut("Ctrl+Shift+F", plat) == "Ctrl+Shift+F"
+        assert format_shortcut("Ctrl+Enter", plat) == "Ctrl+Enter"

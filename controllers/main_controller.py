@@ -40,7 +40,7 @@ class MainController(QObject):
         self.view.create_folder_requested.connect(self.create_folder)
         self.view.rename_folder_requested.connect(self.rename_folder)
         self.view.delete_folder_requested.connect(self.delete_folder)
-        self.view.search_changed.connect(self.search)
+        self.view.filters_changed.connect(self.apply_filters)
         self.view.selection_changed.connect(self.show_selected_email)
         self.view.mail_menu_requested.connect(self.open_mail_menu)
         self.view.trash_requested.connect(self.trash_selected)
@@ -81,6 +81,7 @@ class MainController(QObject):
         self.worker.emails.connect(self.on_emails_loaded)
         self.worker.error.connect(self.on_sync_error)
         self.worker.synced.connect(self.on_synced)
+        self.worker.sync_status.connect(self.on_sync_status)
         self.worker.finished.connect(self.on_worker_finished)
         self.worker.start()
 
@@ -105,6 +106,10 @@ class MainController(QObject):
 
     def on_synced(self):
         self.view.set_sync_status(f"Up to date · last checked {datetime.now():%H:%M}")
+
+    def on_sync_status(self, message):
+        if not self._closing:
+            self.view.set_sync_status(message)
 
     def on_sync_error(self, message):
         if not self._closing:
@@ -215,8 +220,16 @@ class MainController(QObject):
         self.mailbox.query = text
         self.refresh_list()
 
+    def apply_filters(self, filters):
+        self.mailbox.set_filters(filters)
+        self.refresh_list()
+
     def refresh_list(self):
-        self.view.show_emails(self.mailbox.visible(), self.mailbox.folder, self.mailbox.selected_id)
+        visible = self.mailbox.visible()
+        total = (len(self.mailbox.emails) if self.mailbox.filters.scope == "all"
+                 else self.mailbox.folder_email_count(self.mailbox.folder))
+        self.view.show_emails(visible, self.mailbox.folder, self.mailbox.selected_id)
+        self.view.set_filter_summary(len(visible), total, self.mailbox.filters)
         self.view.set_folder_counts(self.mailbox.counts())
         self.view.set_empty_trash(self.mailbox.folder == "Trash", self.mailbox.trash_count() > 0)
         self.show_selected_email()

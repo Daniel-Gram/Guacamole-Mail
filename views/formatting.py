@@ -1,5 +1,6 @@
 """Small presentation helpers shared by the views."""
 
+import sys
 from datetime import datetime
 
 
@@ -41,3 +42,19 @@ def human_size(num_bytes):
     if num_bytes < 1024 * 1024:
         return f"{num_bytes / 1024:.0f} KB"
     return f"{num_bytes / (1024 * 1024):.1f} MB"
+
+
+def is_macos(platform: str | None = None) -> bool:
+    return (sys.platform if platform is None else platform) == "darwin"
+
+
+def format_shortcut(keys: str, platform: str | None = None) -> str:
+    """
+    Formats a Qt-style shortcut string for the running OS:
+      - macOS:   'Ctrl+F' -> 'Cmd+F', 'Ctrl+Alt+R' -> 'Cmd+Option+R', 'Ctrl+Enter' -> 'Cmd+Return'
+      - Windows / Linux: keeps 'Ctrl+F', 'Ctrl+Alt+R', 'Ctrl+Enter'
+    """
+    if not is_macos(platform):
+        return keys
+    mac_names = {"Ctrl": "Cmd", "Alt": "Option", "Enter": "Return"}
+    return "+".join(mac_names.get(part, part) for part in keys.split("+"))

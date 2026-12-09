@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 
 from models.contacts import current_token, other_addresses, replace_current_token
 from views import theme
-from views.formatting import human_size, set_property
+from views.formatting import format_shortcut, human_size, is_macos, set_property
 
 
 class RecipientCompleter(QObject):
@@ -116,7 +116,7 @@ class ComposeDialog(QDialog):
         self.send_button = self.ui.pushButton
         self.send_button.setText("Send")
         self.send_button.setIcon(theme.icon("send", "white"))
-        self.send_button.setToolTip("Send (Ctrl+Enter)")
+        self.send_button.setToolTip(f"Send ({format_shortcut('Ctrl+Enter')})")
         self.send_button.setCursor(Qt.CursorShape.PointingHandCursor)
         set_property(self.send_button, "primary")
         self.send_button.setAutoDefault(False)
@@ -127,7 +127,7 @@ class ComposeDialog(QDialog):
 
         self.save_draft_button = QPushButton("Save draft")
         self.save_draft_button.setIcon(theme.icon("drafts"))
-        self.save_draft_button.setToolTip("Save to Drafts and keep writing later (Ctrl+S)")
+        self.save_draft_button.setToolTip(f"Save to Drafts and keep writing later ({format_shortcut('Ctrl+S')})")
         self.save_draft_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.save_draft_button.setAutoDefault(False)
         self.save_draft_button.clicked.connect(self.save_draft_requested)
@@ -185,6 +185,9 @@ class ComposeDialog(QDialog):
             lambda: self.remove_attachment_button.setEnabled(bool(self.attachment_list.selectedItems())))
         QShortcut(QKeySequence.StandardKey.Delete, self.attachment_list, activated=self.remove_selected_attachments,
                   context=Qt.ShortcutContext.WidgetShortcut)
+        if is_macos():
+            QShortcut(QKeySequence(Qt.Key.Key_Backspace), self.attachment_list,
+                      activated=self.remove_selected_attachments, context=Qt.ShortcutContext.WidgetShortcut)
 
         buttons = QVBoxLayout()
         buttons.setSpacing(6)

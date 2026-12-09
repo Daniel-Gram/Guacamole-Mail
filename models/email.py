@@ -6,6 +6,8 @@ from datetime import datetime
 from email.utils import formataddr, getaddresses, parseaddr
 from typing import Any, Mapping
 
+from models.search import match_query
+
 
 def _format_quote_date(raw: str) -> str:
     try:
@@ -32,6 +34,7 @@ class Email:
     message_id: str = ""
     in_reply_to: str = ""
     attachment_count: int = 0  # Files listed with the mail (inline images not counted)
+    attachment_names: str = ""  # Space-joined filenames for search
     spam_reason: str = ""  # Why the spam filter put it in Spam ('' if it didn't)
 
     @classmethod
@@ -53,6 +56,7 @@ class Email:
             message_id=row.get("message_id") or "",
             in_reply_to=row.get("in_reply_to") or "",
             attachment_count=row.get("attachment_count") or 0,
+            attachment_names=row.get("attachment_names") or "",
             spam_reason=row.get("spam_reason") or "",
         )
 
@@ -86,12 +90,8 @@ class Email:
         return re.sub(r"\s*<[^>]*>\s*$", "", who).strip().strip('"') or who
 
     def matches(self, query: str) -> bool:
-        """Case-insensitive search over the visible fields and the body."""
-        query = query.strip().casefold()
-        if not query:
-            return True
-        haystack = "\n".join((self.sender, self.recipient, self.subject, self.date, self.body))
-        return query in haystack.casefold()
+        """Case-insensitive search supporting multiple terms, phrases, exclusions and operators."""
+        return match_query(self, query)
 
     def reply_draft(self, reply_all: bool = False, current_user: str = "") -> dict[str, str]:
         """Builds pre-filled fields (to, cc, subject, body, in_reply_to) for a reply."""

@@ -3,6 +3,7 @@
 from typing import Dict, List, Optional
 
 from models.email import Email
+from models.search import SearchFilter
 
 # Database folder name -> label shown in the sidebar
 FOLDERS = {"Inbox": "Inbox", "Drafts": "Drafts", "Outbox": "Sent", "Spam": "Spam", "Trash": "Trash"}
@@ -14,8 +15,22 @@ class Mailbox:
         self.emails: List[Email] = []
         self.custom_folders: List[str] = []
         self.folder = "Inbox"
-        self.query = ""
+        self.filters = SearchFilter()
         self.selected_id: Optional[int] = None
+
+    @property
+    def query(self) -> str:
+        return self.filters.query
+
+    @query.setter
+    def query(self, value: str):
+        self.filters.query = value or ""
+
+    def set_filters(self, filters: SearchFilter):
+        self.filters = filters
+
+    def reset_filters(self):
+        self.filters = SearchFilter()
 
     def set_emails(self, emails: List[Email]):
         self.emails = list(emails)
@@ -29,7 +44,7 @@ class Mailbox:
     def clear(self):
         self.emails = []
         self.custom_folders = []
-        self.query = ""
+        self.filters = SearchFilter()
         self.selected_id = None
 
     def all_folders(self) -> Dict[str, str]:
@@ -54,8 +69,8 @@ class Mailbox:
         self.folder = folder
 
     def visible(self) -> List[Email]:
-        """Mails in the open folder that match the search."""
-        return [e for e in self.emails if e.folder == self.folder and e.matches(self.query)]
+        """Mails matching the open folder (or all folders) and active search/filters, sorted."""
+        return self.filters.apply(self.emails, self.folder)
 
     def counts(self) -> Dict[str, int]:
         """Badge numbers per folder: unread inbox/spam/custom mail and outbox mail waiting to be sent."""
@@ -101,8 +116,8 @@ class Mailbox:
         """Title and subtitle for the reading pane when no mail is open."""
         if self.visible():
             return "Select an email to read", "Pick a message from the list on the left."
-        if self.query.strip():
-            return "No matches", "Try a different search."
+        if self.filters.has_filtering():
+            return "No matches", "Try a different search or clear your filters."
         label = self.folder_label(self.folder)
         display = label.lower() if self.folder in FOLDERS else f'"{label}"'
         return "Nothing here yet", f"Your {display} folder is empty."

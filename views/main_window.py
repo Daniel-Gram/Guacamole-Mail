@@ -6,20 +6,23 @@ does through signals; it never touches the database or the network.
 
 import html as _html
 import os
+from datetime import date, timedelta
 from email.utils import getaddresses
 
-from PySide6.QtCore import QEvent, QPoint, QSettings, QStandardPaths, Qt, QUrl, Signal
+from PySide6.QtCore import QDate, QEvent, QPoint, QSettings, QStandardPaths, Qt, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QContextMenuEvent, QCursor, QDesktopServices, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
-    QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QTableWidgetItem,
-    QStackedWidget, QVBoxLayout, QWidget,
+    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDateEdit, QFileDialog, QFormLayout, QFrame,
+    QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
+    QScrollArea, QSplitter, QTableWidgetItem, QStackedWidget, QVBoxLayout, QWidget,
 )
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
+from models.search import DATE_PRESETS, SCOPE_OPTIONS, SORT_OPTIONS, SearchFilter
+
 from views import APP_NAME, APP_VERSION, theme
-from views.formatting import friendly_date, full_date, human_size, set_property
+from views.formatting import format_shortcut, friendly_date, full_date, human_size, is_macos, set_property
 from views.mail_html import empty_state_html, inline_images, plain_text_html, too_big_for_html, wrap_mail_html
 from views.contacts_page import ContactsPage
 from views.send_animation import SendAnimation
@@ -54,6 +57,7 @@ class MainWindow(QMainWindow):
     rename_folder_requested = Signal(str)
     delete_folder_requested = Signal(str)
     search_changed = Signal(str)
+    filters_changed = Signal(object)  # SearchFilter
     selection_changed = Signal()
     mail_menu_requested = Signal(int, QPoint)  # Row and global position of a right-click
     trash_requested = Signal()  # Delete key in the mail list
@@ -126,7 +130,7 @@ class MainWindow(QMainWindow):
         compose = self.ui.SendMail
         compose.setText("Compose")
         compose.setIcon(theme.icon("compose", "white"))
-        compose.setToolTip("Write a new message (Ctrl+N)")
+        compose.setToolTip(f"Write a new message ({format_shortcut('Ctrl+N')})")
         compose.setCursor(Qt.CursorShape.PointingHandCursor)
         set_property(compose, "primary")
         layout.addWidget(compose)
@@ -244,27 +248,63 @@ class MainWindow(QMainWindow):
         self.ui.horizontalLayout.setContentsMargins(12, 12, 12, 8)
         self.ui.horizontalLayout.setSpacing(12)
 
-        # Left: search + mail list
+        # Left: search + filters + mail list
         search = self.ui.searchBar
         search.setObjectName("searchBar")
         search.setClearButtonEnabled(True)
-        search.setPlaceholderText("Search mail…  (Ctrl+F)")
+        search.setPlaceholderText(f"Search mail…  ({format_shortcut('Ctrl+F')})")
+        search.setToolTip(
+            "Search sender, subject, body, attachments, or use operators:\n"
+            "from:  to:  subject:  after:YYYY-MM-DD  before:  date:  has:attachment  is:unread  in:all  -exclude"
+        )
         search.addAction(theme.icon("search", theme.TEXT_MUTED), QLineEdit.ActionPosition.LeadingPosition)
         list_panel = QWidget()
         list_layout = QVBoxLayout(list_panel)
         list_layout.setContentsMargins(0, 0, 0, 0)
-        list_layout.setSpacing(10)
+        list_layout.setSpacing(8)
+
+        # Collapsible filter toggle right next to the search bar
+        self.filter_button = QPushButton("Filters")
+        self.filter_button.setObjectName("filterToggle")
+        self.filter_button.setCheckable(True)
+        self.filter_button.setIcon(theme.icon("filter", theme.TEXT))
+        self.filter_button.setToolTip("Filter by date, sender, unread status, attachments, or sort order")
+        self.filter_button.setCursor(Qt.CursorShape.PointingHandCursor)
+
         # "Empty Trash" sits next to the search bar and is only shown in the Trash folder
         self.empty_trash_button = QPushButton("Empty Trash")
         self.empty_trash_button.setIcon(theme.icon("trash", theme.TOMATO))
         self.empty_trash_button.setToolTip("Delete everything in Trash permanently")
         self.empty_trash_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.empty_trash_button.hide()
+
         top_row = QHBoxLayout()
-        top_row.setSpacing(8)
+        top_row.setSpacing(6)
         top_row.addWidget(search, 1)
+        top_row.addWidget(self.filter_button)
         top_row.addWidget(self.empty_trash_button)
         list_layout.addLayout(top_row)
+
+        # Collapsible filter card (hidden until the user clicks "Filters")
+        self._build_filter_panel()
+        list_layout.addWidget(self.filter_panel)
+
+        # Slim summary strip shown whenever search text or filters are active
+        self.filter_bar = QWidget()
+        bar_layout = QHBoxLayout(self.filter_bar)
+        bar_layout.setContentsMargins(4, 0, 4, 0)
+        bar_layout.setSpacing(8)
+        self.filter_summary_label = QLabel()
+        self.filter_summary_label.setObjectName("filterSummary")
+        self.filter_summary_label.setWordWrap(True)
+        self.clear_filters_button = QPushButton("Clear")
+        self.clear_filters_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        set_property(self.clear_filters_button, "link")
+        bar_layout.addWidget(self.filter_summary_label, 1)
+        bar_layout.addWidget(self.clear_filters_button, 0, Qt.AlignmentFlag.AlignRight)
+        self.filter_bar.hide()
+        list_layout.addWidget(self.filter_bar)
+
         list_layout.addWidget(self.ui.tableWidget, 1)
 
         # Right: reading pane with header card + mail view
@@ -286,17 +326,17 @@ class MainWindow(QMainWindow):
 
         self.reply_button = QPushButton("Reply")
         self.reply_button.setIcon(theme.icon("reply", theme.TEXT))
-        self.reply_button.setToolTip("Reply (Ctrl+Shift+R)")
+        self.reply_button.setToolTip(f"Reply ({format_shortcut('Ctrl+Shift+R')})")
         self.reply_button.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self.reply_all_button = QPushButton("Reply all")
         self.reply_all_button.setIcon(theme.icon("reply_all", theme.TEXT))
-        self.reply_all_button.setToolTip("Reply all (Ctrl+Alt+R)")
+        self.reply_all_button.setToolTip(f"Reply all ({format_shortcut('Ctrl+Alt+R')})")
         self.reply_all_button.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self.forward_button = QPushButton("Forward")
         self.forward_button.setIcon(theme.icon("forward", theme.TEXT))
-        self.forward_button.setToolTip("Forward (Ctrl+Shift+F)")
+        self.forward_button.setToolTip(f"Forward ({format_shortcut('Ctrl+Shift+F')})")
         self.forward_button.setCursor(Qt.CursorShape.PointingHandCursor)
 
         subject_row = QHBoxLayout()
@@ -396,6 +436,10 @@ class MainWindow(QMainWindow):
         table.installEventFilter(self)
         QShortcut(QKeySequence.StandardKey.Delete, table, activated=self.trash_requested.emit,
                   context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        if is_macos():
+            # MacBook's Delete key (⌫) sends Backspace rather than Forward Delete
+            QShortcut(QKeySequence(Qt.Key.Key_Backspace), table, activated=self.trash_requested.emit,
+                      context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
 
     def setup_menus(self):
         file_menu = self.ui.menuFile
@@ -411,7 +455,8 @@ class MainWindow(QMainWindow):
         self.forward_action.setShortcut(QKeySequence("Ctrl+Shift+F"))
         self.forward_action.setEnabled(False)
         self.refresh_action = QAction(theme.icon("refresh"), "Check for new mail", self)
-        self.refresh_action.setShortcuts([QKeySequence("F5"), QKeySequence("Ctrl+R")])
+        refresh_keys = [QKeySequence("Ctrl+R"), QKeySequence("F5")] if is_macos() else [QKeySequence("F5"), QKeySequence("Ctrl+R")]
+        self.refresh_action.setShortcuts(refresh_keys)
         self.new_folder_action = QAction(theme.icon("folder_plus"), "New folder…", self)
         self.new_folder_action.setShortcut(QKeySequence("Ctrl+Shift+N"))
         self.spam_settings_action = QAction(theme.icon("spam"), "Spam filter…", self)
@@ -470,7 +515,21 @@ class MainWindow(QMainWindow):
         self.new_folder_action.triggered.connect(self.create_folder_requested)
         self.ui.actionLogout.triggered.connect(self.logout_requested)
         self.logout_button.clicked.connect(self.logout_requested)
-        self.ui.searchBar.textChanged.connect(self.search_changed)
+        self.ui.searchBar.textChanged.connect(self._on_search_bar_changed)
+        self.filter_button.toggled.connect(self.filter_panel.setVisible)
+        self.clear_filters_button.clicked.connect(self.clear_search)
+        self.filter_reset_button.clicked.connect(self.clear_search)
+        self.filter_unread.toggled.connect(self._emit_filters)
+        self.filter_attachments.toggled.connect(self._emit_filters)
+        self.filter_date_preset.currentIndexChanged.connect(self._on_date_preset_changed)
+        self.filter_from_enabled.toggled.connect(self._on_custom_date_toggled)
+        self.filter_to_enabled.toggled.connect(self._on_custom_date_toggled)
+        self.filter_date_from.dateChanged.connect(self._emit_filters)
+        self.filter_date_to.dateChanged.connect(self._emit_filters)
+        self.filter_sender.textChanged.connect(self._emit_filters)
+        self.filter_subject.textChanged.connect(self._emit_filters)
+        self.filter_scope.currentIndexChanged.connect(self._emit_filters)
+        self.filter_sort.currentIndexChanged.connect(self._emit_filters)
         self.ui.tableWidget.itemSelectionChanged.connect(self.selection_changed)
         self.empty_trash_button.clicked.connect(self.empty_trash_requested)
         self.edit_draft_button.clicked.connect(self.edit_draft_requested)
@@ -799,8 +858,201 @@ class MainWindow(QMainWindow):
     def search_text(self):
         return self.ui.searchBar.text()
 
+    def _build_filter_panel(self):
+        """Builds the collapsible search-filters card placed under the search bar."""
+        self.filter_panel = QFrame()
+        self.filter_panel.setObjectName("filterPanel")
+        layout = QVBoxLayout(self.filter_panel)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
+
+        # Row 1: quick toggle chips
+        chips = QHBoxLayout()
+        chips.setSpacing(6)
+        self.filter_unread = QPushButton("Unread")
+        self.filter_unread.setCheckable(True)
+        self.filter_unread.setCursor(Qt.CursorShape.PointingHandCursor)
+        set_property(self.filter_unread, "chip")
+
+        self.filter_attachments = QPushButton("Has attachments")
+        self.filter_attachments.setCheckable(True)
+        self.filter_attachments.setIcon(theme.icon("attachment", theme.TEXT_MUTED))
+        self.filter_attachments.setCursor(Qt.CursorShape.PointingHandCursor)
+        set_property(self.filter_attachments, "chip")
+
+        self.filter_reset_button = QPushButton("Reset")
+        self.filter_reset_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        set_property(self.filter_reset_button, "link")
+
+        chips.addWidget(self.filter_unread)
+        chips.addWidget(self.filter_attachments)
+        chips.addStretch()
+        chips.addWidget(self.filter_reset_button)
+        layout.addLayout(chips)
+
+        # Structured filter fields
+        form = QFormLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setHorizontalSpacing(10)
+        form.setVerticalSpacing(6)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+
+        # Date row: preset dropdown + optional custom From/To pickers directly below it
+        date_box = QWidget()
+        date_layout = QVBoxLayout(date_box)
+        date_layout.setContentsMargins(0, 0, 0, 0)
+        date_layout.setSpacing(6)
+
+        self.filter_date_preset = QComboBox()
+        for key, label in DATE_PRESETS:
+            self.filter_date_preset.addItem(label, key)
+        date_layout.addWidget(self.filter_date_preset)
+
+        self.custom_date_widget = QWidget()
+        custom_layout = QVBoxLayout(self.custom_date_widget)
+        custom_layout.setContentsMargins(0, 0, 0, 0)
+        custom_layout.setSpacing(4)
+        today = date.today()
+        month_ago = today - timedelta(days=30)
+
+        from_row = QHBoxLayout()
+        from_row.setContentsMargins(0, 0, 0, 0)
+        from_row.setSpacing(6)
+        self.filter_from_enabled = QCheckBox("From")
+        self.filter_from_enabled.setChecked(True)
+        self.filter_from_enabled.setFixedWidth(54)
+        self.filter_date_from = QDateEdit(QDate(month_ago.year, month_ago.month, month_ago.day))
+        self.filter_date_from.setCalendarPopup(True)
+        self.filter_date_from.setDisplayFormat("yyyy-MM-dd")
+        from_row.addWidget(self.filter_from_enabled)
+        from_row.addWidget(self.filter_date_from, 1)
+
+        to_row = QHBoxLayout()
+        to_row.setContentsMargins(0, 0, 0, 0)
+        to_row.setSpacing(6)
+        self.filter_to_enabled = QCheckBox("To")
+        self.filter_to_enabled.setChecked(True)
+        self.filter_to_enabled.setFixedWidth(54)
+        self.filter_date_to = QDateEdit(QDate(today.year, today.month, today.day))
+        self.filter_date_to.setCalendarPopup(True)
+        self.filter_date_to.setDisplayFormat("yyyy-MM-dd")
+        to_row.addWidget(self.filter_to_enabled)
+        to_row.addWidget(self.filter_date_to, 1)
+
+        custom_layout.addLayout(from_row)
+        custom_layout.addLayout(to_row)
+        self.custom_date_widget.hide()
+        date_layout.addWidget(self.custom_date_widget)
+        form.addRow("Date", date_box)
+
+        self.filter_sender = QLineEdit()
+        self.filter_sender.setClearButtonEnabled(True)
+        self.filter_sender.setPlaceholderText("Name or email address…")
+        form.addRow("From", self.filter_sender)
+
+        self.filter_subject = QLineEdit()
+        self.filter_subject.setClearButtonEnabled(True)
+        self.filter_subject.setPlaceholderText("Words in subject…")
+        form.addRow("Subject", self.filter_subject)
+
+        # Scope & Sort on one row
+        scope_sort = QWidget()
+        ss_layout = QHBoxLayout(scope_sort)
+        ss_layout.setContentsMargins(0, 0, 0, 0)
+        ss_layout.setSpacing(6)
+        self.filter_scope = QComboBox()
+        for key, label in SCOPE_OPTIONS:
+            self.filter_scope.addItem(label, key)
+        self.filter_sort = QComboBox()
+        for key, label in SORT_OPTIONS:
+            self.filter_sort.addItem(label, key)
+        ss_layout.addWidget(self.filter_scope, 1)
+        ss_layout.addWidget(self.filter_sort, 1)
+        form.addRow("Show", scope_sort)
+
+        layout.addLayout(form)
+        self.filter_panel.hide()
+
+    def _on_search_bar_changed(self, text):
+        self.search_changed.emit(text)
+        self._emit_filters()
+
+    def _on_date_preset_changed(self):
+        is_custom = self.filter_date_preset.currentData() == "custom"
+        self.custom_date_widget.setVisible(is_custom)
+        self._emit_filters()
+
+    def _on_custom_date_toggled(self):
+        self.filter_date_from.setEnabled(self.filter_from_enabled.isChecked())
+        self.filter_date_to.setEnabled(self.filter_to_enabled.isChecked())
+        self._emit_filters()
+
+    def _emit_filters(self, *_args):
+        self.filters_changed.emit(self.current_filters())
+
+    def current_filters(self) -> SearchFilter:
+        preset = self.filter_date_preset.currentData() or "any"
+        date_from = None
+        date_to = None
+        if preset == "custom":
+            if self.filter_from_enabled.isChecked():
+                qf = self.filter_date_from.date()
+                date_from = date(qf.year(), qf.month(), qf.day())
+            if self.filter_to_enabled.isChecked():
+                qt = self.filter_date_to.date()
+                date_to = date(qt.year(), qt.month(), qt.day())
+        return SearchFilter(
+            query=self.ui.searchBar.text(),
+            sender=self.filter_sender.text(),
+            subject=self.filter_subject.text(),
+            unread_only=self.filter_unread.isChecked(),
+            has_attachment=self.filter_attachments.isChecked(),
+            date_preset=preset,
+            date_from=date_from,
+            date_to=date_to,
+            scope=self.filter_scope.currentData() or "folder",
+            sort=self.filter_sort.currentData() or "newest",
+        )
+
+    def set_filter_summary(self, match_count: int, total_count: int, filters: SearchFilter):
+        active_count = filters.active_filter_count()
+        self.filter_button.setText(f"Filters ({active_count})" if active_count else "Filters")
+        set_property(self.filter_button, "active", active_count > 0)
+
+        has_any = bool(filters.query.strip()) or active_count > 0
+        self.filter_bar.setVisible(has_any)
+        if not has_any:
+            return
+        noun = "match" if match_count == 1 else "matches"
+        parts = [f"{match_count} {noun}"]
+        parts.extend(filters.summary_parts())
+        self.filter_summary_label.setText(" · ".join(parts))
+
     def clear_search(self):
-        self.ui.searchBar.clear()
+        widgets = (
+            self.ui.searchBar, self.filter_unread, self.filter_attachments, self.filter_date_preset,
+            self.filter_from_enabled, self.filter_to_enabled, self.filter_date_from, self.filter_date_to,
+            self.filter_sender, self.filter_subject, self.filter_scope, self.filter_sort,
+        )
+        prev = [w.blockSignals(True) for w in widgets]
+        try:
+            self.ui.searchBar.clear()
+            self.filter_unread.setChecked(False)
+            self.filter_attachments.setChecked(False)
+            self.filter_date_preset.setCurrentIndex(0)
+            self.filter_from_enabled.setChecked(True)
+            self.filter_to_enabled.setChecked(True)
+            self.filter_date_from.setEnabled(True)
+            self.filter_date_to.setEnabled(True)
+            self.custom_date_widget.hide()
+            self.filter_sender.clear()
+            self.filter_subject.clear()
+            self.filter_scope.setCurrentIndex(0)
+            self.filter_sort.setCurrentIndex(0)
+        finally:
+            for w, was in zip(widgets, prev):
+                w.blockSignals(was)
+        self._emit_filters()
 
     def focus_search(self):
         self.ui.searchBar.setFocus()
@@ -952,19 +1204,22 @@ class MainWindow(QMainWindow):
 
     # --- Help --------------------------------------------------------------
     def show_shortcuts(self):
+        refresh_label = f"{format_shortcut('Ctrl+R')} / F5" if is_macos() else f"F5 / {format_shortcut('Ctrl+R')}"
+        delete_label = "⌫ / Delete" if is_macos() else "Delete"
         rows = [
-            ("Ctrl+N", "New message"),
-            ("Ctrl+Shift+R", "Reply"),
-            ("Ctrl+Alt+R", "Reply all"),
-            ("Ctrl+Shift+F", "Forward"),
-            ("Ctrl+Enter", "Send (in the message window)"),
-            ("F5 / Ctrl+R", "Check for new mail"),
-            ("Ctrl+Shift+N", "New folder"),
-            ("Ctrl+F", "Search"),
+            (format_shortcut("Ctrl+N"), "New message"),
+            (format_shortcut("Ctrl+Shift+R"), "Reply"),
+            (format_shortcut("Ctrl+Alt+R"), "Reply all"),
+            (format_shortcut("Ctrl+Shift+F"), "Forward"),
+            (format_shortcut("Ctrl+Enter"), "Send (in the message window)"),
+            (format_shortcut("Ctrl+S"), "Save draft (in the message window)"),
+            (refresh_label, "Check for new mail"),
+            (format_shortcut("Ctrl+Shift+N"), "New folder"),
+            (format_shortcut("Ctrl+F"), "Search"),
             ("↑ / ↓", "Move through the mail list"),
-            ("Delete", "Move the selected mail to Trash (in Trash: delete permanently)"),
+            (delete_label, "Move the selected mail to Trash (in Trash: delete permanently)"),
             ("Right-click", "Mark as unread, move or copy a mail"),
-            ("Ctrl+Q", "Quit"),
+            (format_shortcut("Ctrl+Q"), "Quit"),
         ]
         table = "".join(f"<tr><td><b>{k}</b></td><td style='padding-left:16px'>{v}</td></tr>" for k, v in rows)
         QMessageBox.information(self, "Keyboard shortcuts", f"<table>{table}</table>")

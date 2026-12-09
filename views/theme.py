@@ -63,6 +63,7 @@ _ICON_PATHS = {
     "chevron_right": '<path d="M9 6l6 6-6 6"/>',
     "edit": '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
     "more": '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+    "filter": '<path d="M4 6h16"/><path d="M7 12h10"/><path d="M10 18h4"/>',
 }
 
 
@@ -279,6 +280,106 @@ QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QSpinBox:focus {{
 QLineEdit#searchBar {{
     border-radius: 18px;
     padding-left: 8px;
+}}
+
+/* Search filters panel & controls */
+QPushButton#filterToggle {{
+    border-radius: 18px;
+    padding: 6px 12px;
+    min-height: 22px;
+}}
+QPushButton#filterToggle:checked, QPushButton#filterToggle[active="true"] {{
+    background: {FLESH};
+    border-color: {AVOCADO};
+    color: {SKIN};
+    font-weight: bold;
+}}
+QFrame#filterPanel {{
+    background: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: 12px;
+}}
+QFrame#filterPanel QLabel {{
+    color: {TEXT_MUTED};
+    font-size: 12px;
+    background: transparent;
+}}
+QPushButton[chip="true"] {{
+    background: {CREAM};
+    border: 1px solid {BORDER};
+    border-radius: 14px;
+    padding: 4px 12px;
+    font-size: 12px;
+}}
+QPushButton[chip="true"]:hover {{
+    border-color: {AVOCADO};
+}}
+QPushButton[chip="true"]:checked {{
+    background: {FLESH};
+    border-color: {AVOCADO};
+    color: {SKIN};
+    font-weight: bold;
+}}
+QLabel#filterSummary {{
+    color: {TEXT_MUTED};
+    font-size: 12px;
+    background: transparent;
+}}
+QComboBox, QDateEdit {{
+    background: {SURFACE};
+    color: {TEXT};
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+    padding: 4px 8px;
+    min-height: 20px;
+}}
+QComboBox:hover, QDateEdit:hover {{
+    border-color: {AVOCADO};
+}}
+QComboBox:focus, QDateEdit:focus {{
+    border: 2px solid {AVOCADO};
+    padding: 3px 7px;
+}}
+QComboBox::drop-down, QDateEdit::drop-down {{
+    border: none;
+    width: 20px;
+}}
+QComboBox QAbstractItemView {{
+    background: {SURFACE};
+    color: {TEXT};
+    border: 1px solid {BORDER};
+    selection-background-color: {FLESH};
+    selection-color: {TEXT};
+    outline: none;
+}}
+QCheckBox {{
+    spacing: 5px;
+    color: {TEXT};
+    background: transparent;
+}}
+QCalendarWidget QWidget {{
+    background: {SURFACE};
+    color: {TEXT};
+}}
+QCalendarWidget QWidget#qt_calendar_navigationbar {{
+    background: {SKIN};
+}}
+QCalendarWidget QToolButton {{
+    color: {SIDEBAR_TEXT};
+    background: transparent;
+    border: none;
+    padding: 4px 6px;
+    font-weight: bold;
+}}
+QCalendarWidget QToolButton:hover {{
+    background: {SKIN_LIGHT};
+    border-radius: 4px;
+}}
+QCalendarWidget QAbstractItemView {{
+    background: {SURFACE};
+    color: {TEXT};
+    selection-background-color: {AVOCADO};
+    selection-color: white;
 }}
 
 /* Content area */

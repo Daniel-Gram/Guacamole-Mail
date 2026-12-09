@@ -113,7 +113,7 @@ class Ui_MainWindow(object):
     # setupUi
 
     def retranslateUi(self, MainWindow):
-        MainWindow.setWindowTitle(QCoreApplication.translate("MainWindow", u"Guacamole Mail", None))
+        MainWindow.setWindowTitle(QCoreApplication.translate("MainWindow", u"GuacMail", None))
         self.actionLogout.setText(QCoreApplication.translate("MainWindow", u"Log out", None))
         self.groupBox.setTitle("")
         self.button_inbox.setText(QCoreApplication.translate("MainWindow", u"Inbox", None))

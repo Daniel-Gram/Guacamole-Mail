@@ -130,6 +130,17 @@ def init_db():
                 value TEXT NOT NULL
             )
         """)
+        # Per-folder IMAP sync progress: tracks highest/lowest synced UID so new mail is never
+        # skipped (even when >50 arrive at once) and older mail can backfill 50 at a time.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS folder_sync_state (
+                role TEXT PRIMARY KEY,
+                uidvalidity INTEGER NOT NULL DEFAULT 0,
+                highest_uid INTEGER NOT NULL DEFAULT 0,
+                lowest_uid INTEGER NOT NULL DEFAULT 0,
+                backfill_done BOOL NOT NULL DEFAULT 0
+            )
+        """)
         conn.commit()
     # Only the file owner may read the database, since it contains the password.
     os.chmod(DB_PATH, 0o600)
@@ -245,11 +256,13 @@ def get_saved_emails() -> List[Dict[str, Any]]:
     """Returns all saved mails, newest first."""
     with get_db() as conn:
         cur = conn.cursor()
-        # attachment_count: files shown in the list (not inline images). Never loads the file data.
+        # attachment_count & attachment_names: files shown in the list (not inline images). Never loads file data.
         cur.execute("""
             SELECT emails.*,
                    (SELECT COUNT(*) FROM attachments a WHERE a.email_id = emails.id AND a.inline = 0)
-                   AS attachment_count
+                   AS attachment_count,
+                   COALESCE((SELECT GROUP_CONCAT(a.filename, ' ') FROM attachments a WHERE a.email_id = emails.id AND a.inline = 0), '')
+                   AS attachment_names
             FROM emails ORDER BY date_str DESC
         """)
         return [dict(row) for row in cur.fetchall()]
@@ -397,10 +410,47 @@ def known_message_ids(message_ids) -> set:
     ids = [m for m in message_ids if m]
     if not ids:
         return set()
+    found = set()
     with get_db() as conn:
-        placeholders = ",".join("?" * len(ids))
-        rows = conn.execute(f"SELECT message_id FROM emails WHERE message_id IN ({placeholders})", ids)
-        return {row["message_id"] for row in rows}
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            placeholders = ",".join("?" * len(chunk))
+            rows = conn.execute(f"SELECT message_id FROM emails WHERE message_id IN ({placeholders})", chunk)
+            found.update(row["message_id"] for row in rows)
+    return found
+
+
+def get_sync_state(role: str) -> Dict[str, int]:
+    """Saved IMAP sync cursors for a folder role ('INBOX', 'SENT', 'JUNK')."""
+    init_db()
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT uidvalidity, highest_uid, lowest_uid, backfill_done FROM folder_sync_state WHERE role = ?",
+            (role,),
+        ).fetchone()
+    if row is None:
+        return {"uidvalidity": 0, "highest_uid": 0, "lowest_uid": 0, "backfill_done": 0}
+    return dict(row)
+
+
+def save_sync_state(role: str, uidvalidity: int, highest_uid: int, lowest_uid: int, backfill_done: bool) -> None:
+    init_db()
+    with get_db() as conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO folder_sync_state (role, uidvalidity, highest_uid, lowest_uid, backfill_done)
+            VALUES (?, ?, ?, ?, ?)
+        """, (role, int(uidvalidity or 0), int(highest_uid or 0), int(lowest_uid or 0), int(bool(backfill_done))))
+        conn.commit()
+
+
+def has_incomplete_backfill() -> bool:
+    """True if any synced folder still has older mails left to download."""
+    init_db()
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM folder_sync_state WHERE lowest_uid > 0 AND backfill_done = 0 LIMIT 1"
+        ).fetchone()
+        return row is not None
 
 
 def get_latest_email(folder: str | None = None) -> Dict[str, Any] | None:
@@ -469,6 +519,7 @@ def clear_emails():
         conn.execute("DELETE FROM attachments")
         conn.execute("DELETE FROM pending_actions")
         conn.execute("DELETE FROM folders")
+        conn.execute("DELETE FROM folder_sync_state")
         conn.commit()
 
 

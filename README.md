@@ -1,87 +1,84 @@
-# GuacMail 🥑
+# GuacMail
 
-*Fresh mail, every day.*
+Download installers for macOS, Windows, and Linux at [guacmail.nielsthorsen.net](https://guacmail.nielsthorsen.net/).
 
-GuacMail is a lightweight, cross-platform desktop email client built with Python, PySide6 (Qt 6), and SQLite. It connects to any standard IMAP/SMTP provider (Gmail, Outlook, iCloud, custom mail servers, etc.) and keeps your mail synced locally on a background thread.
+## Installation if website is down
 
-**Download ready-to-use installers** for **macOS** (`.dmg`), **Windows** (`.exe`), and **Linux** (`.AppImage`):  
-👉 **[guacmail.nielsthorsen.net](https://guacmail.nielsthorsen.net/)**
+### macOS
+Download `GuacMail.dmg` (~218 MB), open it, and drag GuacMail to Applications.
+The app is unsigned, so on first launch right-click it and pick Open (or allow it under System Settings > Privacy & Security).
 
----
+### Windows
+Download and run `GuacMail-Setup-0.1.0.exe` (~141 MB), then launch from the Start menu.
+The installer is unsigned, so if SmartScreen warns you, click More info > Run anyway.
+
+### Linux
+Download `GuacMail-0.1.0-x86_64.AppImage` (~227 MB) and run it:
+
+```sh
+chmod +x GuacMail-0.1.0-x86_64.AppImage
+./GuacMail-0.1.0-x86_64.AppImage
+```
+
+If it complains about FUSE, install `libfuse2t64` (Ubuntu 24.04+) or `libfuse2`, or run with `--appimage-extract-and-run`.
+The current AppImage requires glibc 2.43+ (check with `ldd --version`).
+
+## First login
+Enter your email and password (IMAP/SMTP hosts are guessed automatically and can be edited). Gmail and other accounts with 2FA require an app password. The 50 newest messages load right away while older mail syncs in the background.
 
 ## Features
 
-- **Full mailbox management** — Inbox, Drafts, Sent, Spam, Trash, and custom user folders (*My Folders*) with unread badges, move/copy, and server-side Trash/restore/delete sync.
-- **Gap-free background sync** — Syncs INBOX, Sent, and the server's spam folder sequentially in chunks of 50 on a background thread (`QThread`), never skipping new messages even when 50+ arrive at once, and backfilling older mail automatically on first sign-in.
-- **Rich HTML reading & attachments** — Renders HTML emails safely in `QWebEngineView` (JavaScript disabled) with inline `cid:` images, file attachment open/save, drag-and-drop attaching, drafts, Reply, Reply all, and Forward.
-- **Smart search & filters** — Collapsible filter panel with date presets & custom calendar ranges, sender/subject filters, unread & attachment toggles, current-folder vs. all-folders scope, and sorting. Also supports search operators (`from:`, `to:`, `subject:`, `after:`, `before:`, `date:`, `has:attachment`, `is:unread`, `in:all`, `-exclude`, and `"exact phrases"`).
-- **Contacts** — Local address book with search, create/edit/delete, one-click saving from emails, and live recipient autocomplete in Compose.
-- **Built-in spam filter** — Local, configurable spam filtering with English & Danish word rules plus allow/block lists (details below).
-- **Cross-platform polish** — OS-aware keyboard shortcuts (`Cmd` on macOS, `Ctrl` on Windows/Linux), native TLS certificate verification via `truststore`, and clean shutdown without interrupting mid-mail.
+### Reading mail
+- Syncs Inbox, Sent, and your provider's spam folder over IMAP with SSL. Only new mail is downloaded; the rest comes from the local cache.
+- Fetches new mail in chunks of 50 in the background so nothing is skipped even when many mails arrive at once. Older mail is filled in automatically after the first sign-in.
+- Displays HTML mail in a web view with JavaScript turned off, including inline (`cid:`) images.
+- Attachments can be opened or saved.
+- Unread mail is shown in bold with a green dot, folders show unread counts, and mail can be marked unread again.
+- Keeps the scroll position in the mail list and avoids flickering in the reading pane while new mail arrives.
 
----
+### Writing mail
+- Compose with To, Cc, and Bcc, with contact suggestions as you type.
+- Add attachments with a file picker or drag-and-drop (up to 25 MB).
+- Reply, reply all, and forward (forward includes the original attachments).
+- Save drafts with `Ctrl/Cmd+S` or when closing the compose window, and finish them later.
+- Mail written without internet is queued in an offline outbox and sent automatically when the connection is back.
+- Optional send animation.
 
-## Spam filter
+### Folders
+- Includes Inbox, Drafts, Sent, Spam, and Trash, plus your own folders under My Folders (create, rename, delete).
+- Move or copy mail to any folder from the right-click menu.
+- Trash syncs with the server, so deleting, restoring, and deleting permanently are also done on the server through a retry queue if it can't be reached. Empty Trash clears it in one go.
 
-Every new incoming mail is sorted into Inbox or Spam by our own filter. That includes mail from Gmail's own spam folder: the mail server's verdict is ignored. The checks run in order, and the first one that decides wins:
+### Search
+- Search bar (`Ctrl/Cmd+F`) that searches sender, recipients, subject, date, body, and attachment names, even in large mailboxes.
+- Filter panel with date presets, a custom calendar range, sender and subject fields, unread and attachment toggles, current folder or all folders, and sorting.
+- Search operators: `from:`, `to:`, `subject:`, `after:`, `before:`, `date:`, `has:attachment`, `is:unread`.
 
-1. The sender is on the **allowed** list, or is one of your contacts → Inbox
-2. You have written to the sender before, or the mail replies to a mail you sent → Inbox
-3. The sender (or their `@domain`) is on the **blocked** list → Spam
-4. The mail contains enough typical spam phrases (the **word filter**) → Spam
-5. Otherwise → Inbox
+### Contacts
+- Local address book with name, email, phone, and notes (search, add, edit, and delete).
+- Save a sender as a contact from the right-click menu.
+- Contacts are suggested in To, Cc, and Bcc, and are trusted by the spam filter.
 
-The word filter (`mailFunctions/spam_words.py`) holds hand-written English and Danish phrases. Each phrase gives 1–4 points, plus a few signs in how the mail is written (subject in capitals, `"!!!"`, big money amounts, shortened links). A mail goes to Spam at 5 points by default, so one ordinary word like `"free"` or `"tilbud"` is never enough on its own. The English phrases are inspired by Apache SpamAssassin's phrase rules. There is no public Danish list, so the Danish part covers scams common in Denmark (parcel fees, MitID, SKAT, banks, prizes).
+### Spam filter
 
-Under **File → Spam filter…** you can manage the blocked and allowed lists, turn the word filter on or off, set how many points make a mail spam, and use **Re-check mail** to sort Inbox and Spam again. Re-check never moves mail you moved yourself. You can also right-click a mail and choose **Mark as spam…** / **Not spam…**. Sorting only happens in the app: the copy on the server stays where it is.
+All incoming mail (including messages from your provider's spam folder) is sorted locally in this order:
 
----
+1. Sender or `@domain` is blocked -> Spam
+2. Sender is allowed or in your contacts -> Inbox
+3. You've emailed the sender before, or it's a reply to mail you sent -> Inbox
+4. Word filter reaches the spam threshold -> Spam
+5. Otherwise -> Inbox
 
-## Keyboard shortcuts
+The word filter (`mailFunctions/spam_words.py`) uses English rules (inspired by SpamAssassin) and Danish rules targeting common scams (MitID, SKAT, parcel fees, banks, prizes). Phrases score 1-4 points along with basic formatting checks (all-caps subjects, `"!!!"`, large amounts, shortened links). Default threshold is 5 points.
 
-| Action | macOS | Windows / Linux |
-| --- | --- | --- |
-| New message | `Cmd+N` | `Ctrl+N` |
-| Search | `Cmd+F` | `Ctrl+F` |
-| Check for new mail | `Cmd+R` / `F5` | `F5` / `Ctrl+R` |
-| Reply / Reply all | `Cmd+Shift+R` / `Cmd+Option+R` | `Ctrl+Shift+R` / `Ctrl+Alt+R` |
-| Forward | `Cmd+Shift+F` | `Ctrl+Shift+F` |
-| Send (in Compose) | `Cmd+Return` | `Ctrl+Enter` |
-| Save draft (in Compose) | `Cmd+S` | `Ctrl+S` |
-| New folder | `Cmd+Shift+N` | `Ctrl+Shift+N` |
-| Move to Trash / Delete | `⌫` / `Delete` | `Delete` |
-| Quit | `Cmd+Q` | `Ctrl+Q` |
+Manage lists, threshold, and re-checking under File > Spam filter..., or right-click any message to mark/unmark spam. Sorting only happens locally and doesn't move messages on the server.
 
----
+## Data storage
 
-## Running from source
+Installed builds store the SQLite database (login, mail, contacts, settings) here:
 
-Requires **Python 3.12+** and **[uv](https://docs.astral.sh/uv/)**.
+- Linux: `~/.local/share/GuacMail` (or `$XDG_DATA_HOME/GuacMail`)
+- Windows: `%APPDATA%\GuacMail`
+- macOS: `~/Library/Application Support/GuacMail`
 
-```sh
-git clone https://github.com/Daniel-Gram/Guacamole-Mail.git
-cd Guacamole-Mail
-uv run main.py
-```
-
-### Running tests
-
-```sh
-uv run pytest -v
-```
-
----
-
-## Project structure
-
-The app follows a clean **Model–View–Controller** layout:
-
-```text
-├── main.py                  # Entry point
-├── models/                  # Pure Python models (email, mailbox, search, contacts, sync worker)
-├── views/                   # PySide6 Qt widgets, theme, HTML mail renderer, dialogs
-├── controllers/             # Connects views to models and background sync
-├── mailFunctions/           # IMAP/SMTP sync, server actions, spam filter & word rules
-├── SQL/                     # SQLite database schema and queries
-└── tests/                   # Automated pytest suite
-```
+Your password is stored unencrypted in this database, so don't use GuacMail on a shared computer account. When running from source, the database lives in `SQL/mails.db` (gitignored).

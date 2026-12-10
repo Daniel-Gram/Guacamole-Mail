@@ -9,7 +9,7 @@ import os
 from datetime import date, timedelta
 from email.utils import getaddresses
 
-from PySide6.QtCore import QDate, QEvent, QPoint, QSettings, QStandardPaths, Qt, QUrl, Signal
+from PySide6.QtCore import QDate, QEvent, QItemSelectionModel, QPoint, QSettings, QStandardPaths, Qt, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QContextMenuEvent, QCursor, QDesktopServices, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDateEdit, QFileDialog, QFormLayout, QFrame,
@@ -83,6 +83,9 @@ class MainWindow(QMainWindow):
         self.send_animation = None
         self.settings = QSettings("Guacamole", "Mail")
         self._close_allowed = False
+        self._shown_folder = None
+        self._shown_ids = []
+        self._shown_mail_key = None
 
         self.setWindowTitle(APP_NAME)
         # Tall enough for the sidebar with My Folders expanded (at least two folders visible)
@@ -662,7 +665,7 @@ class MainWindow(QMainWindow):
         return self.pages.currentIndex() == 1
 
     def show_emails(self, emails, folder, selected_id=None):
-        """Rebuilds the list. Re-selects selected_id if it is still in the list."""
+        """Rebuilds the list while preserving vertical scroll position and selection without auto-scrolling."""
         table = self.ui.tableWidget
         btn = self._button_for_folder(folder)
         # The background sync also calls this; don't steal the highlight from Contacts
@@ -671,8 +674,22 @@ class MainWindow(QMainWindow):
                 self._set_my_folders_expanded(True)
             btn.setChecked(True)
 
-        # Block signals so selection_changed isn't emitted while rebuilding
+        same_folder = folder == self._shown_folder
+        vscroll = table.verticalScrollBar()
+        saved_scroll = vscroll.value() if same_folder else 0
+
+        # Remember the top visible email so arriving mail above the viewport doesn't shift what the user is looking at
+        anchor_id = None
+        anchor_old_row = -1
+        if same_folder and saved_scroll > 0 and self._shown_ids:
+            top_row = table.rowAt(0)
+            if 0 <= top_row < len(self._shown_ids):
+                anchor_id = self._shown_ids[top_row]
+                anchor_old_row = top_row
+
+        # Block signals and repaints so selection_changed isn't emitted and the list updates in one clean frame
         blocked = table.blockSignals(True)
+        table.setUpdatesEnabled(False)
         try:
             table.clearSelection()
             table.clearContents()
@@ -683,10 +700,29 @@ class MainWindow(QMainWindow):
             ids = [email.id for email in emails]
             if selected_id in ids:
                 row = ids.index(selected_id)
-                table.setCurrentCell(row, 0)
-                table.selectRow(row)
+                idx = table.model().index(row, 0)
+                sel = table.selectionModel()
+                # Set selection without calling scrollTo(), so background refreshes never yank the scrollbar
+                sel.setCurrentIndex(idx, QItemSelectionModel.SelectionFlag.NoUpdate)
+                sel.select(
+                    idx,
+                    QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows,
+                )
         finally:
+            table.setUpdatesEnabled(True)
             table.blockSignals(blocked)
+
+        target_scroll = saved_scroll
+        if anchor_id is not None and anchor_id in ids:
+            delta = ids.index(anchor_id) - anchor_old_row
+            if delta:
+                step = (1 if table.verticalScrollMode() == QAbstractItemView.ScrollMode.ScrollPerItem
+                        else table.verticalHeader().defaultSectionSize())
+                target_scroll = max(0, saved_scroll + delta * step)
+        vscroll.setValue(min(target_scroll, vscroll.maximum()))
+
+        self._shown_folder = folder
+        self._shown_ids = ids
 
     def update_row(self, row, email):
         table = self.ui.tableWidget
@@ -1065,7 +1101,10 @@ class MainWindow(QMainWindow):
         self.reply_action.setEnabled(False)
         self.reply_all_action.setEnabled(False)
         self.forward_action.setEnabled(False)
-        self.mail_view.setHtml(empty_state_html(title, subtitle), QUrl("about:blank"))
+        key = ("empty", title, subtitle)
+        if key != self._shown_mail_key:
+            self._shown_mail_key = key
+            self.mail_view.setHtml(empty_state_html(title, subtitle), QUrl("about:blank"))
 
     def _show_attachments(self, attachments):
         files = [a for a in attachments if not a.get("inline")]
@@ -1152,13 +1191,17 @@ class MainWindow(QMainWindow):
 
         self._show_attachments(attachments)
 
-        if email.body_html and not too_big:
-            page_html = wrap_mail_html(inline_images(email.body_html, inline))
-            if too_big_for_html(page_html):
-                page_html = wrap_mail_html(email.body_html)  # Too big with the images: show without
-        else:
-            page_html = plain_text_html(email.body)
-        self.mail_view.setHtml(page_html, QUrl("about:blank"))
+        body_key = ("mail", email.id, email.body, email.body_html,
+                    tuple((a["id"], a["size"]) for a in attachments))
+        if body_key != self._shown_mail_key:
+            self._shown_mail_key = body_key
+            if email.body_html and not too_big:
+                page_html = wrap_mail_html(inline_images(email.body_html, inline))
+                if too_big_for_html(page_html):
+                    page_html = wrap_mail_html(email.body_html)  # Too big with the images: show without
+            else:
+                page_html = plain_text_html(email.body)
+            self.mail_view.setHtml(page_html, QUrl("about:blank"))
 
     # --- Status and account ------------------------------------------------
     def set_sync_status(self, text):

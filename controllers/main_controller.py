@@ -35,6 +35,7 @@ class MainController(QObject):
         self.worker = None
         self.compose = None
         self._closing = False
+        self._displayed_email = None
 
         self.view.folder_selected.connect(self.open_folder)
         self.view.create_folder_requested.connect(self.create_folder)
@@ -100,6 +101,8 @@ class MainController(QObject):
 
     def on_emails_loaded(self, emails):
         if self._closing:
+            return
+        if emails == self.mailbox.emails:
             return
         self.mailbox.set_emails(emails)
         self.refresh_list()
@@ -240,6 +243,7 @@ class MainController(QObject):
         row = self.view.selected_row()
         if row is None or not 0 <= row < len(visible):
             self.mailbox.selected_id = None
+            self._displayed_email = None
             self.view.show_empty_state(*self.mailbox.empty_message())
             return
 
@@ -257,6 +261,12 @@ class MainController(QObject):
                 self.view.set_folder_counts(self.mailbox.counts())
             except Exception as exc:
                 self.view.show_status(f"Could not mark as read: {exc}", 5000)
+
+        # Avoid re-querying attachments and blinking QWebEngineView when the same unchanged
+        # mail is already shown (e.g. during periodic background sync refreshes).
+        if not newly_opened and email == self._displayed_email:
+            return
+        self._displayed_email = email
 
         try:
             attachments = get_attachments(email.id)

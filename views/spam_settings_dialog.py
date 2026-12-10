@@ -133,7 +133,7 @@ class SpamSettingsDialog(QDialog):
             self.lists[name] = rule_list
             self.tabs.addTab(rule_list, LIST_TITLES[name])
         senders_layout.addWidget(senders_title)
-        senders_layout.addWidget(_muted("Your contacts and people you have written to are always allowed."))
+        senders_layout.addWidget(_muted("Blocked senders always go to Spam. Otherwise, your contacts and people you have written to are allowed."))
         senders_layout.addWidget(self.tabs, 1)
 
         # --- Word filter card ---
@@ -174,13 +174,13 @@ class SpamSettingsDialog(QDialog):
         slider_row.addWidget(self.slider, 1)
         slider_row.addWidget(_muted("Relaxed"))
 
-        recheck = QPushButton(theme.icon("refresh"), "Re-check mail")
-        recheck.setToolTip("Sort Inbox and Spam again with the current settings. "
-                           "Mail you moved yourself stays where you put it.")
-        recheck.clicked.connect(self.recheck_requested)
+        self.recheck_button = QPushButton(theme.icon("refresh"), "Re-check mail")
+        self.recheck_button.setToolTip("Sort Inbox and Spam again with the current settings. "
+                                       "Mail you moved yourself stays where you put it.")
+        self.recheck_button.clicked.connect(self.recheck_requested)
         recheck_row = QHBoxLayout()
         recheck_row.addWidget(_muted("Only new mail is checked automatically."), 1)
-        recheck_row.addWidget(recheck)
+        recheck_row.addWidget(self.recheck_button)
 
         words_layout.addLayout(header)
         words_layout.addWidget(_muted("Typical spam phrases in English and Danish give points. "
@@ -232,6 +232,10 @@ class SpamSettingsDialog(QDialog):
             widget.blockSignals(False)
         self._on_toggled(enabled)
         self._on_slider(self.slider.value())
+
+    def set_rechecking(self, busy: bool):
+        self.recheck_button.setEnabled(not busy)
+        self.recheck_button.setText("Re-checking…" if busy else "Re-check mail")
 
     def show_error(self, message):
         QMessageBox.warning(self, "Spam filter", message)

@@ -74,15 +74,18 @@ class Mailbox:
 
     def counts(self) -> Dict[str, int]:
         """Badge numbers per folder: unread inbox/spam/custom mail and outbox mail waiting to be sent."""
-        result = {
-            "Inbox": sum(1 for e in self.emails if e.folder == "Inbox" and e.is_unread),
-            "Drafts": sum(1 for e in self.emails if e.is_draft),
-            "Outbox": sum(1 for e in self.emails if e.folder == "Outbox" and not e.sent),
-            "Spam": sum(1 for e in self.emails if e.folder == "Spam" and e.is_unread),
-            "Trash": 0,
-        }
+        result = {"Inbox": 0, "Drafts": 0, "Outbox": 0, "Spam": 0, "Trash": 0}
         for folder in self.custom_folders:
-            result[folder] = sum(1 for e in self.emails if e.folder == folder and e.is_unread)
+            result[folder] = 0
+        for e in self.emails:
+            folder = e.folder
+            if folder == "Drafts":
+                result["Drafts"] += 1
+            elif folder == "Outbox":
+                if not e.sent:
+                    result["Outbox"] += 1
+            elif folder != "Trash" and folder in result and e.is_unread:
+                result[folder] += 1
         return result
 
     def target_folders(self, email: Email) -> List[str]:
@@ -112,9 +115,9 @@ class Mailbox:
         """Only mail in Trash can be deleted for good."""
         return email.folder == "Trash"
 
-    def empty_message(self) -> tuple[str, str]:
+    def empty_message(self, has_visible: Optional[bool] = None) -> tuple[str, str]:
         """Title and subtitle for the reading pane when no mail is open."""
-        if self.visible():
+        if has_visible if has_visible is not None else bool(self.visible()):
             return "Select an email to read", "Pick a message from the list on the left."
         if self.filters.has_filtering():
             return "No matches", "Try a different search or clear your filters."

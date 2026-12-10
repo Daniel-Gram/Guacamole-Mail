@@ -182,3 +182,12 @@ def test_database_returns_attachment_names_for_search():
     assert mail.attachment_count == 1
     assert mail.matches("budget_2026.xlsx")
     assert not mail.matches("logo.png")  # Inline images are not listed as file attachments
+
+
+def test_search_cache_does_not_break_email_equality_or_repeated_queries():
+    a = make_email(1, sender="Alice <a@x.dk>", subject="Invoice 42", body="Quarterly budget report", date="2026-12-08 10:00:00")
+    b = make_email(1, sender="Alice <a@x.dk>", subject="Invoice 42", body="Quarterly budget report", date="2026-12-08 10:00:00")
+    assert a == b
+    assert SearchFilter(query="budget").apply([a], "Inbox", TODAY) == [a]
+    assert SearchFilter(query="from:alice after:2026-12-01").apply([a], "Inbox", TODAY) == [a]
+    assert a == b  # Populated internal search cache must not affect Email equality

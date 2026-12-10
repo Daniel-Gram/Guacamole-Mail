@@ -1,5 +1,6 @@
 """Connects the main window to the mailbox state and the background sync."""
 
+import copy
 import os
 import tempfile
 from datetime import datetime
@@ -14,6 +15,7 @@ from controllers.login_controller import LoginController
 from controllers.spam_controller import SpamController
 from mailFunctions.spam_filter import sender_address
 from models import account
+from models.background_tasks import BackgroundTaskRunner
 from models.email import Email
 from models.mailbox import FOLDERS, ROOT_FOLDER, Mailbox
 from models.sync_worker import MailWorker
@@ -36,6 +38,11 @@ class MainController(QObject):
         self.compose = None
         self._closing = False
         self._displayed_email = None
+        self._visible = []
+        self._search_seq = 0
+        self._reload_seq = 0
+        self._search_tasks = BackgroundTaskRunner(self, max_threads=2)
+        self._db_tasks = BackgroundTaskRunner(self, max_threads=1)
 
         self.view.folder_selected.connect(self.open_folder)
         self.view.create_folder_requested.connect(self.create_folder)
@@ -66,6 +73,7 @@ class MainController(QObject):
         self.spam = SpamController(self.view)
         self.spam.status.connect(lambda text: self.view.show_status(text, 5000))
         self.spam.changed.connect(self._reload)
+        self.spam.emails_reloaded.connect(self.on_emails_loaded)
         self.view.spam_settings_requested.connect(self.spam.open_settings)
 
         self.view.set_account(account.current_user())
@@ -93,6 +101,9 @@ class MainController(QObject):
             self.worker.wait()
             self.worker.deleteLater()
             self.worker = None
+        self._search_tasks.wait_all()
+        self._db_tasks.wait_all()
+        self.spam.wait_for_tasks()
 
     def refresh_now(self):
         if self.worker is not None:
@@ -161,12 +172,11 @@ class MainController(QObject):
                 self.view.show_folder_error("Could not rename folder", str(exc))
                 return
         was_open = self.mailbox.folder == folder
-        self.mailbox.set_emails([Email.from_row(row) for row in get_saved_emails()])
         self.mailbox.set_custom_folders(get_folders())
         if was_open:
             self.mailbox.folder = renamed
         self.view.set_custom_folders(self.mailbox.custom_folders, self.mailbox.folder)
-        self.refresh_list()
+        self._reload()
         self.view.show_status(f'Renamed "{folder}" to "{renamed}".', 4000)
 
     def delete_folder(self, folder):
@@ -175,23 +185,36 @@ class MainController(QObject):
         email_count = self.mailbox.folder_email_count(folder)
         if not self.view.confirm_delete_folder(folder, email_count):
             return
-        try:
-            moved = delete_folder(folder)
-        except Exception as exc:
-            self.view.show_folder_error("Could not delete folder", str(exc))
-            return
         was_open = self.mailbox.folder == folder
-        self.mailbox.set_emails([Email.from_row(row) for row in get_saved_emails()])
-        self.mailbox.set_custom_folders(get_folders())
-        if was_open:
-            self.mailbox.open_folder("Inbox")
-        self.view.set_custom_folders(self.mailbox.custom_folders, self.mailbox.folder)
-        self.refresh_list()
-        if moved:
-            self.view.show_status(f'Deleted folder "{folder}" ({moved} moved to Trash).', 4000)
-            self.refresh_now()
-        else:
-            self.view.show_status(f'Deleted folder "{folder}".', 4000)
+        self.view.show_status(f'Deleting folder "{folder}"…')
+
+        def work():
+            moved = delete_folder(folder)
+            folders = get_folders()
+            emails = [Email.from_row(row) for row in get_saved_emails()]
+            return moved, folders, emails
+
+        def on_done(result):
+            if self._closing:
+                return
+            moved, folders, emails = result
+            self.mailbox.set_emails(emails)
+            self.mailbox.set_custom_folders(folders)
+            if was_open:
+                self.mailbox.open_folder("Inbox")
+            self.view.set_custom_folders(self.mailbox.custom_folders, self.mailbox.folder)
+            self.refresh_list()
+            if moved:
+                self.view.show_status(f'Deleted folder "{folder}" ({moved} moved to Trash).', 4000)
+                self.refresh_now()
+            else:
+                self.view.show_status(f'Deleted folder "{folder}".', 4000)
+
+        self._db_tasks.run(
+            work,
+            on_success=on_done,
+            on_error=lambda exc: self.view.show_folder_error("Could not delete folder", str(exc)),
+        )
 
     def open_folder(self, folder):
         self.mailbox.open_folder(folder)
@@ -228,39 +251,83 @@ class MainController(QObject):
         self.refresh_list()
 
     def refresh_list(self):
-        visible = self.mailbox.visible()
-        total = (len(self.mailbox.emails) if self.mailbox.filters.scope == "all"
-                 else self.mailbox.folder_email_count(self.mailbox.folder))
-        self.view.show_emails(visible, self.mailbox.folder, self.mailbox.selected_id)
-        self.view.set_filter_summary(len(visible), total, self.mailbox.filters)
-        self.view.set_folder_counts(self.mailbox.counts())
-        self.view.set_empty_trash(self.mailbox.folder == "Trash", self.mailbox.trash_count() > 0)
+        """Filters and sorts the mail list on a background thread so the UI never freezes."""
+        self._search_seq += 1
+        seq = self._search_seq
+        emails_snapshot = list(self.mailbox.emails)
+        folder = self.mailbox.folder
+        filters = copy.copy(self.mailbox.filters)
+        custom_folders = list(self.mailbox.custom_folders)
+
+        # Empty mailbox needs no background hop (keeps startup/logout immediate)
+        if not emails_snapshot:
+            counts = {**{k: 0 for k in FOLDERS}, **{f: 0 for f in custom_folders}}
+            self._apply_list_result(seq, [], 0, folder, filters, counts, 0)
+            return
+
+        def work():
+            visible = filters.apply(emails_snapshot, folder)
+            counts = {"Inbox": 0, "Drafts": 0, "Outbox": 0, "Spam": 0, "Trash": 0}
+            for cf in custom_folders:
+                counts[cf] = 0
+            folder_total = 0
+            trash_total = 0
+            for e in emails_snapshot:
+                ef = e.folder
+                if ef == folder:
+                    folder_total += 1
+                if ef == "Trash":
+                    trash_total += 1
+                elif ef == "Drafts":
+                    counts["Drafts"] += 1
+                elif ef == "Outbox":
+                    if not e.sent:
+                        counts["Outbox"] += 1
+                elif ef in counts and e.is_unread:
+                    counts[ef] += 1
+            total = len(emails_snapshot) if filters.scope == "all" else folder_total
+            return visible, total, counts, trash_total
+
+        def on_done(result):
+            visible, total, counts, trash_total = result
+            self._apply_list_result(seq, visible, total, folder, filters, counts, trash_total)
+
+        self._search_tasks.run(work, on_success=on_done)
+
+    def _apply_list_result(self, seq, visible, total, folder, filters, counts, trash_total):
+        if self._closing or seq != self._search_seq:
+            return
+        self._visible = visible
+        self.view.show_emails(visible, folder, self.mailbox.selected_id)
+        self.view.set_filter_summary(len(visible), total, filters)
+        self.view.set_folder_counts(counts)
+        self.view.set_empty_trash(folder == "Trash", trash_total > 0)
         self.show_selected_email()
 
     # --- Reading pane ------------------------------------------------------
     def show_selected_email(self):
-        visible = self.mailbox.visible()
+        visible = self._visible
         row = self.view.selected_row()
         if row is None or not 0 <= row < len(visible):
             self.mailbox.selected_id = None
             self._displayed_email = None
-            self.view.show_empty_state(*self.mailbox.empty_message())
+            self.view.show_empty_state(*self.mailbox.empty_message(has_visible=bool(visible)))
             return
 
         email = visible[row]
         newly_opened = email.id != self.mailbox.selected_id
         self.mailbox.selected_id = email.id
 
-        # Opening a mail marks it as read. Only when it is first opened, so a mail the
-        # user marked as unread stays unread while it is still on screen.
+        # Opening a mail marks it as read. Update UI immediately and persist to SQLite off the UI thread.
         if newly_opened and email.is_unread:
-            try:
-                mark_read(email.id)
-                email.read = True
-                self.view.update_row(row, email)
-                self.view.set_folder_counts(self.mailbox.counts())
-            except Exception as exc:
-                self.view.show_status(f"Could not mark as read: {exc}", 5000)
+            email.read = True
+            self.view.update_row(row, email)
+            self.view.set_folder_counts(self.mailbox.counts())
+            email_id = email.id
+            self._db_tasks.run(
+                lambda: mark_read(email_id),
+                on_error=lambda exc: self.view.show_status(f"Could not mark as read: {exc}", 5000),
+            )
 
         # Avoid re-querying attachments and blinking QWebEngineView when the same unchanged
         # mail is already shown (e.g. during periodic background sync refreshes).
@@ -308,7 +375,7 @@ class MainController(QObject):
 
     # --- Mail actions (right-click menu) ------------------------------------
     def open_mail_menu(self, row, global_pos):
-        visible = self.mailbox.visible()
+        visible = self._visible
         if not 0 <= row < len(visible):
             return
         email = visible[row]
@@ -347,7 +414,7 @@ class MainController(QObject):
                 self.contacts.add_contact(name=name, email=addr)
 
     def trash_selected(self):
-        visible = self.mailbox.visible()
+        visible = self._visible
         row = self.view.selected_row()
         if row is not None and 0 <= row < len(visible):
             email = visible[row]
@@ -360,47 +427,93 @@ class MainController(QObject):
         self._apply(lambda: set_read(email.id, read), "Could not change the read state")
 
     def move(self, email, folder):
-        if self._apply(lambda: move_email(email.id, folder), "Could not move the mail"):
-            self.view.show_status(f"Moved to {self.mailbox.folder_label(folder)}.", 4000)
-            self.refresh_now()  # Carry out a server-side trash/restore right away
+        label = self.mailbox.folder_label(folder)
+        self._apply(
+            lambda: move_email(email.id, folder),
+            "Could not move the mail",
+            on_done=lambda: (
+                self.view.show_status(f"Moved to {label}.", 4000),
+                self.refresh_now(),  # Carry out a server-side trash/restore right away
+            ),
+        )
 
     def delete(self, email):
         if not self.view.confirm_delete(email.subject):
             return
-        if self._apply(lambda: delete_email(email.id), "Could not delete the mail"):
-            self.view.show_status("Deleted permanently.", 4000)
-            self.refresh_now()
+        self._apply(
+            lambda: delete_email(email.id),
+            "Could not delete the mail",
+            on_done=lambda: (
+                self.view.show_status("Deleted permanently.", 4000),
+                self.refresh_now(),
+            ),
+        )
 
     def copy(self, email, folder):
-        if self._apply(lambda: copy_email(email.id, folder), "Could not copy the mail"):
-            self.view.show_status(f"Copied to {self.mailbox.folder_label(folder)}.", 4000)
+        label = self.mailbox.folder_label(folder)
+        self._apply(
+            lambda: copy_email(email.id, folder),
+            "Could not copy the mail",
+            on_done=lambda: self.view.show_status(f"Copied to {label}.", 4000),
+        )
 
     def empty_trash(self):
         count = self.mailbox.trash_count()
         if not count or not self.view.confirm_empty_trash(count):
             return
-        if self._apply(empty_trash, "Could not empty Trash"):
-            self.view.show_status(f"Trash emptied ({count} deleted).", 4000)
-            self.refresh_now()
+        self.view.show_status(f"Emptying Trash ({count} messages)…")
+        self._apply(
+            empty_trash,
+            "Could not empty Trash",
+            on_done=lambda: (
+                self.view.show_status(f"Trash emptied ({count} deleted).", 4000),
+                self.refresh_now(),
+            ),
+        )
 
-    def _apply(self, change, error_text):
-        """Runs a database change, then reloads the mail list. Returns True if it worked."""
-        try:
+    def _apply(self, change, error_text, on_done=None):
+        """Runs a database change + reload off the UI thread so large mailboxes never freeze."""
+        self._reload_seq += 1
+        seq = self._reload_seq
+
+        def work():
             change()
-        except Exception as exc:
-            self.view.show_status(f"{error_text}: {exc}", 5000)
-            return False
-        self._reload()
-        return True
+            return [Email.from_row(row) for row in get_saved_emails()]
+
+        def on_success(emails):
+            if self._closing:
+                return
+            if seq == self._reload_seq:
+                self.mailbox.set_emails(emails)
+                self.refresh_list()
+            if on_done is not None:
+                on_done()
+
+        self._db_tasks.run(
+            work,
+            on_success=on_success,
+            on_error=lambda exc: self.view.show_status(f"{error_text}: {exc}", 5000),
+        )
 
     def _reload(self):
-        """Reloads the mail list from the database (without waiting for the next sync)."""
-        try:
-            self.mailbox.set_emails([Email.from_row(row) for row in get_saved_emails()])
-        except Exception as exc:
-            self.view.show_status(f"Could not reload the mail list: {exc}", 5000)
-            return
-        self.refresh_list()
+        """Reloads the mail list from SQLite off the UI thread (without waiting for the next sync)."""
+        self._reload_seq += 1
+        seq = self._reload_seq
+
+        def work():
+            return [Email.from_row(row) for row in get_saved_emails()]
+
+        def on_success(emails):
+            if self._closing or seq != self._reload_seq:
+                return
+            self.mailbox.set_emails(emails)
+            self.refresh_list()
+
+        self._db_tasks.run(
+            work,
+            on_success=on_success,
+            on_error=lambda exc: self.view.show_status(f"Could not reload the mail list: {exc}", 5000),
+        )
 
     # --- Compose -----------------------------------------------------------
     def open_compose(self):
@@ -425,7 +538,7 @@ class MainController(QObject):
         return True
 
     def _selected_email(self):
-        visible = self.mailbox.visible()
+        visible = self._visible
         row = self.view.selected_row()
         if row is None or not 0 <= row < len(visible):
             return None
@@ -444,7 +557,7 @@ class MainController(QObject):
             self.open_draft(email)
 
     def on_row_activated(self, row):
-        visible = self.mailbox.visible()
+        visible = self._visible
         if 0 <= row < len(visible) and visible[row].is_draft:
             self.open_draft(visible[row])
 
@@ -559,6 +672,9 @@ class MainController(QObject):
             self._close_view()
 
     def _close_view(self):
+        self._search_tasks.wait_all(3000)
+        self._db_tasks.wait_all(3000)
+        self.spam.wait_for_tasks(3000)
         self.view.allow_close()
         # Close on the next event-loop turn, not from inside the current closeEvent
         QTimer.singleShot(0, self.view.close)

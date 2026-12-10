@@ -417,7 +417,7 @@ QListWidget::item:selected {{
 }}
 
 /* Mail list */
-QTableWidget {{
+QTableView, QTableWidget {{
     background: {SURFACE};
     border: 1px solid {BORDER};
     border-radius: 12px;
@@ -426,11 +426,11 @@ QTableWidget {{
     selection-background-color: {FLESH};
     selection-color: {TEXT};
 }}
-QTableWidget::item {{
+QTableView::item, QTableWidget::item {{
     padding: 4px 8px;
     border-bottom: 1px solid #EFEDE3;
 }}
-QTableWidget::item:selected {{
+QTableView::item:selected, QTableWidget::item:selected {{
     background: {FLESH};
     color: {TEXT};
 }}

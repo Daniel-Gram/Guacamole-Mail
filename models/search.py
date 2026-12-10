@@ -148,9 +148,75 @@ class _ParsedToken:
     negated: bool
     key: str   # "" for free-text term, or operator name ("from", "to", "subject", ...)
     value: str
+    value_cf: str = ""
+    date_bounds: Optional[Tuple[date, date]] = None
+    folder_target_cf: str = ""
 
 
-def _parse_tokens(query: str) -> List[_ParsedToken]:
+class _EmailSearchCache:
+    """Lazy per-email cache of casefolded search strings and parsed date (reused across keystrokes)."""
+
+    __slots__ = ("_email", "sender_cf", "subject_cf", "to_cf", "haystack_cf", "parsed_date", "_date_ready")
+
+    def __init__(self, email):
+        self._email = email
+        self.sender_cf: Optional[str] = None
+        self.subject_cf: Optional[str] = None
+        self.to_cf: Optional[str] = None
+        self.haystack_cf: Optional[str] = None
+        self.parsed_date: Optional[date] = None
+        self._date_ready = False
+
+    def sender(self) -> str:
+        if self.sender_cf is None:
+            self.sender_cf = (self._email.sender or "").casefold()
+        return self.sender_cf
+
+    def subject(self) -> str:
+        if self.subject_cf is None:
+            self.subject_cf = (self._email.subject or "").casefold()
+        return self.subject_cf
+
+    def recipients(self) -> str:
+        if self.to_cf is None:
+            e = self._email
+            self.to_cf = f"{e.recipient}\n{e.cc}\n{e.bcc}".casefold()
+        return self.to_cf
+
+    def haystack(self) -> str:
+        if self.haystack_cf is None:
+            e = self._email
+            self.haystack_cf = "\n".join((
+                e.sender,
+                e.recipient,
+                e.cc,
+                e.bcc,
+                e.subject,
+                e.date,
+                e.body,
+                getattr(e, "attachment_names", ""),
+            )).casefold()
+        return self.haystack_cf
+
+    def date_value(self) -> Optional[date]:
+        if not self._date_ready:
+            self.parsed_date = parse_email_date(self._email.date)
+            self._date_ready = True
+        return self.parsed_date
+
+
+def _cache_for(email) -> _EmailSearchCache:
+    cache = getattr(email, "_search_cache", None)
+    if cache is None:
+        cache = _EmailSearchCache(email)
+        try:
+            email._search_cache = cache
+        except Exception:
+            pass
+    return cache
+
+
+def _parse_tokens(query: str, today: Optional[date] = None) -> List[_ParsedToken]:
     result = []
     for raw in _tokenize(query):
         negated = raw.startswith("-") and len(raw) > 1
@@ -160,41 +226,43 @@ def _parse_tokens(query: str) -> List[_ParsedToken]:
         if sep and value and key_cf in (
             "from", "to", "subject", "has", "is", "after", "since", "before", "until", "date", "in", "folder",
         ):
-            result.append(_ParsedToken(negated=negated, key=key_cf, value=value))
+            val_cf = value.casefold()
+            bounds = None
+            folder_cf = ""
+            if key_cf in ("after", "since", "before", "until", "date"):
+                bounds = parse_date_bounds(value, today)
+            elif key_cf in ("in", "folder") and val_cf not in ("all", "anywhere"):
+                folder_cf = _FOLDER_ALIASES.get(val_cf, value).casefold()
+            result.append(_ParsedToken(
+                negated=negated,
+                key=key_cf,
+                value=value,
+                value_cf=val_cf,
+                date_bounds=bounds,
+                folder_target_cf=folder_cf,
+            ))
         elif token:
-            result.append(_ParsedToken(negated=negated, key="", value=token))
+            result.append(_ParsedToken(negated=negated, key="", value=token, value_cf=token.casefold()))
     return result
 
 
-def _email_haystack(email) -> str:
-    return "\n".join((
-        email.sender,
-        email.recipient,
-        email.cc,
-        email.bcc,
-        email.subject,
-        email.date,
-        email.body,
-        getattr(email, "attachment_names", ""),
-    )).casefold()
-
-
-def _match_token(email, tok: _ParsedToken, today: date) -> bool:
-    val = tok.value.casefold()
-    if tok.key == "":
-        matched = val in _email_haystack(email)
-    elif tok.key == "from":
-        matched = val in email.sender.casefold()
-    elif tok.key == "to":
-        matched = val in f"{email.recipient}\n{email.cc}\n{email.bcc}".casefold()
-    elif tok.key == "subject":
-        matched = val in email.subject.casefold()
-    elif tok.key == "has":
+def _match_token(email, tok: _ParsedToken, cache: _EmailSearchCache) -> bool:
+    val = tok.value_cf
+    key = tok.key
+    if key == "":
+        matched = val in cache.haystack()
+    elif key == "from":
+        matched = val in cache.sender()
+    elif key == "to":
+        matched = val in cache.recipients()
+    elif key == "subject":
+        matched = val in cache.subject()
+    elif key == "has":
         if val in ("attachment", "attachments", "file", "files"):
             matched = email.attachment_count > 0
         else:
-            matched = val in _email_haystack(email)
-    elif tok.key == "is":
+            matched = val in cache.haystack()
+    elif key == "is":
         if val == "unread":
             matched = email.is_unread
         elif val == "read":
@@ -204,37 +272,37 @@ def _match_token(email, tok: _ParsedToken, today: date) -> bool:
         elif val == "spam":
             matched = email.is_spam
         else:
-            matched = val in _email_haystack(email)
-    elif tok.key in ("after", "since"):
-        bounds = parse_date_bounds(tok.value, today)
-        ed = parse_email_date(email.date)
+            matched = val in cache.haystack()
+    elif key in ("after", "since"):
+        bounds = tok.date_bounds
+        ed = cache.date_value()
         matched = bool(bounds and ed and ed >= bounds[0])
-    elif tok.key in ("before", "until"):
-        bounds = parse_date_bounds(tok.value, today)
-        ed = parse_email_date(email.date)
+    elif key in ("before", "until"):
+        bounds = tok.date_bounds
+        ed = cache.date_value()
         matched = bool(bounds and ed and ed <= bounds[1])
-    elif tok.key == "date":
-        bounds = parse_date_bounds(tok.value, today)
-        ed = parse_email_date(email.date)
+    elif key == "date":
+        bounds = tok.date_bounds
+        ed = cache.date_value()
         matched = bool(bounds and ed and bounds[0] <= ed <= bounds[1])
-    elif tok.key in ("in", "folder"):
+    elif key in ("in", "folder"):
         if val in ("all", "anywhere"):
             matched = True
         else:
-            target = _FOLDER_ALIASES.get(val, tok.value)
-            matched = email.folder.casefold() == target.casefold()
+            matched = email.folder.casefold() == tok.folder_target_cf
     else:
-        matched = val in _email_haystack(email)
+        matched = val in cache.haystack()
     return (not matched) if tok.negated else matched
 
 
 def match_query(email, query: str, today: Optional[date] = None) -> bool:
     """Evaluates a free-text + operator search query against one Email."""
-    tokens = _parse_tokens(query)
+    today = today or date.today()
+    tokens = _parse_tokens(query, today)
     if not tokens:
         return True
-    today = today or date.today()
-    return all(_match_token(email, tok, today) for tok in tokens)
+    cache = _cache_for(email)
+    return all(_match_token(email, tok, cache) for tok in tokens)
 
 
 @dataclass
@@ -309,14 +377,22 @@ class SearchFilter:
     def _query_overrides_folder(self, tokens: List[_ParsedToken]) -> bool:
         return any(not tok.negated and tok.key in ("in", "folder") for tok in tokens)
 
-    def matches(self, email, current_folder: str, today: Optional[date] = None) -> bool:
-        today = today or date.today()
-        tokens = _parse_tokens(self.query)
+    def _compile(self, current_folder: str, today: date):
+        """Pre-parses tokens, date bounds and casefolded terms once per filter run."""
+        tokens = _parse_tokens(self.query, today)
+        check_folder = self.scope != "all" and not self._query_overrides_folder(tokens)
+        sender_q = self.sender.strip().casefold()
+        subject_q = self.subject.strip().casefold()
+        start, end = _date_preset_bounds(self.date_preset, self.date_from, self.date_to, today)
+        # Check cheap operator tokens before full-body haystack tokens
+        tokens.sort(key=lambda t: 1 if t.key == "" else 0)
+        return tokens, check_folder, current_folder, sender_q, subject_q, start, end
 
-        # Folder check: skipped when searching "All folders" or when the query has an explicit `in:` operator
-        if self.scope != "all" and not self._query_overrides_folder(tokens):
-            if email.folder != current_folder:
-                return False
+    def _matches_compiled(self, email, plan) -> bool:
+        tokens, check_folder, current_folder, sender_q, subject_q, start, end = plan
+
+        if check_folder and email.folder != current_folder:
+            return False
 
         if self.unread_only and not email.is_unread:
             return False
@@ -324,20 +400,23 @@ class SearchFilter:
         if self.has_attachment and email.attachment_count <= 0:
             return False
 
-        sender_q = self.sender.strip().casefold()
+        cache = None
         if sender_q:
-            # In outgoing folders, match either sender or recipient so filtering feels natural
-            target = f"{email.sender}\n{email.recipient}" if email.is_outgoing else email.sender
-            if sender_q not in target.casefold():
+            cache = _cache_for(email)
+            if email.is_outgoing:
+                if sender_q not in cache.sender() and sender_q not in (email.recipient or "").casefold():
+                    return False
+            elif sender_q not in cache.sender():
                 return False
 
-        subject_q = self.subject.strip().casefold()
-        if subject_q and subject_q not in email.subject.casefold():
-            return False
+        if subject_q:
+            cache = cache or _cache_for(email)
+            if subject_q not in cache.subject():
+                return False
 
-        start, end = _date_preset_bounds(self.date_preset, self.date_from, self.date_to, today)
         if start is not None or end is not None:
-            ed = parse_email_date(email.date)
+            cache = cache or _cache_for(email)
+            ed = cache.date_value()
             if ed is None:
                 return False
             if start is not None and ed < start:
@@ -345,12 +424,23 @@ class SearchFilter:
             if end is not None and ed > end:
                 return False
 
-        return all(_match_token(email, tok, today) for tok in tokens)
+        if tokens:
+            cache = cache or _cache_for(email)
+            for tok in tokens:
+                if not _match_token(email, tok, cache):
+                    return False
+        return True
+
+    def matches(self, email, current_folder: str, today: Optional[date] = None) -> bool:
+        today = today or date.today()
+        return self._matches_compiled(email, self._compile(current_folder, today))
 
     def apply(self, emails: Sequence, current_folder: str, today: Optional[date] = None) -> list:
         """Filters emails and orders them according to `self.sort`."""
         today = today or date.today()
-        matched = [e for e in emails if self.matches(e, current_folder, today)]
+        plan = self._compile(current_folder, today)
+        matches = self._matches_compiled
+        matched = [e for e in emails if matches(e, plan)]
         if self.sort == "oldest":
             matched.sort(key=lambda e: e.date or "")
         elif self.sort == "sender":

@@ -106,11 +106,16 @@ def test_known_correspondents_come_from_sent_mail_and_match_exactly():
     assert classify(mail("hanna@x.dk", body=SPAM_BODY))[0]  # Exact address, not a substring
 
 
-def test_known_correspondent_beats_block_list_and_spam_words():
-    _sent("s1", "friend@x.dk")
-    database.add_spam_rule("@x.dk", "block")
-    assert classify(mail("friend@x.dk", body=SPAM_BODY)) == (False, "")
-    assert classify(mail("other@x.dk")) == (True, "Blocked sender")
+def test_block_list_has_highest_priority_over_correspondents_contacts_and_own_address():
+    database.save_credentials("me@test.dk", "pw", "imap", "smtp", 465)
+    _sent("our-id@test", "friend@x.dk")
+    database.create_contact("Known", "known@x.dk")
+    database.add_spam_rule("friend@x.dk", "block")
+    database.add_spam_rule("known@x.dk", "block")
+    database.add_spam_rule("me@test.dk", "block")
+    assert classify(mail("friend@x.dk", body=NORMAL_BODY, in_reply_to="<our-id@test>")) == (True, "Blocked sender")
+    assert classify(mail("known@x.dk", body=NORMAL_BODY)) == (True, "Blocked sender")
+    assert classify(mail("Me <me@test.dk>", body=NORMAL_BODY)) == (True, "Blocked sender")
 
 
 def test_reply_to_our_mail_and_own_address_are_trusted():
@@ -127,12 +132,17 @@ def test_block_list():
     assert classify(mail("bad@spam.com")) == (True, "Blocked sender")
 
 
-def test_allow_list_and_contacts_beat_block_list_and_words():
+def test_block_list_beats_allow_list_and_contacts_while_allow_beats_words():
     database.add_spam_rule("@spam.com", "block")
     database.add_spam_rule("bad@spam.com", "allow")
-    assert classify(mail("bad@spam.com", body=SPAM_BODY)) == (False, "")
+    assert classify(mail("bad@spam.com", body=SPAM_BODY)) == (True, "Blocked sender")
     database.create_contact("Known", "known@spam.com")
-    assert classify(mail("known@spam.com", body=SPAM_BODY)) == (False, "")
+    assert classify(mail("known@spam.com", body=SPAM_BODY)) == (True, "Blocked sender")
+    # Non-blocked allow-listed senders and contacts still beat the word filter
+    database.add_spam_rule("vip@ok.com", "allow")
+    database.create_contact("Friend", "friend@ok.com")
+    assert classify(mail("vip@ok.com", body=SPAM_BODY)) == (False, "")
+    assert classify(mail("friend@ok.com", body=SPAM_BODY)) == (False, "")
 
 
 def test_server_spam_headers_are_ignored():
@@ -359,3 +369,39 @@ def test_check_for_new_email_syncs_the_spam_folder_when_there_is_one(monkeypatch
     if junk:
         expected.append(("[Gmail]/Spam", "Inbox", "JUNK"))
     assert server.synced == expected
+
+
+def test_classify_with_preloaded_context_matches_single_call():
+    from mailFunctions.spam_filter import load_context
+
+    database.save_credentials("me@test.dk", "pw", "imap.test.dk", "smtp.test.dk", 465)
+    database.add_spam_rule("vip@allowed.dk", "allow")
+    database.add_spam_rule("@blocked.com", "block")
+    database.create_contact("Alice", "alice@friend.dk")
+    _sent("sent-1@test", "partner@work.dk")
+
+    ctx = load_context()
+    samples = [
+        mail("VIP <vip@allowed.dk>", body=SPAM_BODY),
+        mail("Alice <alice@friend.dk>", body=SPAM_BODY),
+        mail("Partner <partner@work.dk>", body=SPAM_BODY),
+        mail("Me <me@test.dk>", body=SPAM_BODY),
+        mail("Replier <new@y.dk>", body=SPAM_BODY, in_reply_to="<sent-1@test>"),
+        mail("Bad <x@blocked.com>", body=NORMAL_BODY),
+        mail("Spammer <s@unknown.com>", body=SPAM_BODY),
+        mail("Normal <n@unknown.com>", body=NORMAL_BODY),
+    ]
+    for sample in samples:
+        assert classify(sample, ctx) == classify(sample)
+
+
+def test_refile_emails_batch_updates_many_in_one_transaction():
+    m1 = _saved("b1", folder="Inbox", sender="a@x.dk")
+    m2 = _saved("b2", folder="Spam", sender="b@x.dk", spam_reason="Blocked sender")
+    database.refile_emails_batch([
+        (m1["id"], "Spam", "Blocked sender"),
+        (m2["id"], "Inbox", ""),
+    ])
+    rows = {m["message_id"]: m for m in database.get_saved_emails()}
+    assert (rows["b1"]["folder"], rows["b1"]["spam_reason"]) == ("Spam", "Blocked sender")
+    assert (rows["b2"]["folder"], rows["b2"]["spam_reason"]) == ("Inbox", "")

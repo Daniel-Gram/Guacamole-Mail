@@ -3,61 +3,93 @@
 from PySide6.QtCore import QObject, Signal
 
 from mailFunctions.spam_filter import (
-    WORD_FILTER_ENABLED_KEY, WORD_FILTER_THRESHOLD_KEY, classify, sender_address, word_filter_enabled,
-    word_filter_threshold,
+    WORD_FILTER_ENABLED_KEY, WORD_FILTER_THRESHOLD_KEY, classify, load_context, sender_address,
+    word_filter_enabled, word_filter_threshold,
 )
+from models.background_tasks import BackgroundTaskRunner
+from models.email import Email
 from SQL.database import (
-    add_spam_rule, get_filtered_mail, get_spam_rules, move_email, move_sender_mail, refile_email, remove_spam_rule,
-    set_setting,
+    add_spam_rule, get_filtered_mail, get_saved_emails, get_spam_rules, move_email, move_sender_mail,
+    normalize_spam_pattern, refile_emails_batch, remove_spam_rule, set_setting,
 )
 from views.spam_settings_dialog import SpamSettingsDialog
 
 
 class SpamController(QObject):
-    status = Signal(str)   # Short message for the status bar
-    changed = Signal()     # Mail was moved: reload the list
+    status = Signal(str)           # Short message for the status bar
+    changed = Signal()             # Fallback reload signal
+    emails_reloaded = Signal(list) # Fresh list[Email] loaded off the UI thread after bulk moves
 
     def __init__(self, parent_window):
         super().__init__(parent_window)
         self.parent_window = parent_window
+        self._tasks = BackgroundTaskRunner(self, max_threads=1)
+        self._active_dialog = None
+        self._rechecking = False
+
+    def wait_for_tasks(self, timeout_ms: int = 5000):
+        self._tasks.wait_all(timeout_ms)
 
     # --- Settings dialog -----------------------------------------------------
     def open_settings(self):
         dialog = SpamSettingsDialog(self.parent_window)
+        self._active_dialog = dialog
         dialog.add_requested.connect(lambda pattern, name: self._add_rule(dialog, pattern, name))
         dialog.remove_requested.connect(lambda rule_id: self._remove_rule(dialog, rule_id))
         dialog.filter_enabled_changed.connect(lambda on: set_setting(WORD_FILTER_ENABLED_KEY, "1" if on else "0"))
         dialog.threshold_changed.connect(lambda value: set_setting(WORD_FILTER_THRESHOLD_KEY, f"{value:g}"))
         dialog.recheck_requested.connect(self.recheck_mail)
         dialog.set_filter(word_filter_enabled(), word_filter_threshold())
+        dialog.set_rechecking(self._rechecking)
         dialog.show_rules(get_spam_rules())
         dialog.exec()
+        self._active_dialog = None
         dialog.deleteLater()
 
     def _add_rule(self, dialog, pattern, list_name):
         try:
-            clean = add_spam_rule(pattern, list_name)
-            moved = self._apply_rule(clean, list_name)
+            clean = normalize_spam_pattern(pattern)
         except ValueError as exc:
             dialog.show_error(str(exc))
             return
+
         dialog.clear_input(list_name)
-        dialog.show_rules(get_spam_rules())
-        self._report_rule(clean, list_name, moved)
+        verb = "Blocking" if list_name == "block" else "Allowing"
+        self.status.emit(f"{verb} {clean}…")
+
+        def work():
+            saved_pattern = add_spam_rule(clean, list_name)
+            moved = self._apply_rule_db(saved_pattern, list_name)
+            rules = get_spam_rules()
+            emails = [Email.from_row(row) for row in get_saved_emails()] if moved else None
+            return saved_pattern, moved, rules, emails
+
+        def on_done(result):
+            saved_pattern, moved, rules, emails = result
+            if self._active_dialog is dialog:
+                dialog.show_rules(rules)
+            if emails is not None:
+                self.emails_reloaded.emit(emails)
+            self._report_rule(saved_pattern, list_name, moved)
+
+        def on_err(exc):
+            if self._active_dialog is dialog and isinstance(exc, ValueError):
+                dialog.show_error(str(exc))
+            else:
+                self.status.emit(f"Could not save spam rule: {exc}")
+
+        self._tasks.run(work, on_success=on_done, on_error=on_err)
 
     def _remove_rule(self, dialog, rule_id):
         remove_spam_rule(rule_id)
         dialog.show_rules(get_spam_rules())
 
-    def _apply_rule(self, pattern, list_name):
+    @staticmethod
+    def _apply_rule_db(pattern, list_name) -> int:
         """A new rule also sorts the mail you already have: blocked Inbox mail -> Spam, allowed Spam -> Inbox."""
         if list_name == "block":
-            moved = move_sender_mail(pattern, "Inbox", "Spam", "Blocked sender")
-        else:
-            moved = move_sender_mail(pattern, "Spam", "Inbox")
-        if moved:
-            self.changed.emit()
-        return moved
+            return move_sender_mail(pattern, "Inbox", "Spam", "Blocked sender")
+        return move_sender_mail(pattern, "Spam", "Inbox")
 
     def _report_rule(self, pattern, list_name, moved):
         verb = "Blocked" if list_name == "block" else "Allowed"
@@ -69,65 +101,118 @@ class SpamController(QObject):
 
     # --- Re-check -------------------------------------------------------------
     def recheck_mail(self):
-        """Runs the filter again on Inbox and Spam (not on mail the user moved by hand) and moves what changed."""
-        to_spam = to_inbox = 0
-        try:
+        """Runs the filter again on Inbox and Spam on a background thread so the UI stays responsive."""
+        if self._rechecking:
+            return
+        self._rechecking = True
+        dialog = self._active_dialog
+        if dialog is not None:
+            dialog.set_rechecking(True)
+        self.status.emit("Re-checking mail…")
+
+        def work():
+            context = load_context()
+            changes = []
+            to_spam = to_inbox = 0
             for row in get_filtered_mail():
                 is_spam, reason = classify({
                     "from": row["sender"], "subject": row["subject"], "body": row["body"],
                     "body_html": row["body_html"], "in_reply_to": row["in_reply_to"],
-                })
+                }, context)
                 if is_spam and (row["folder"] != "Spam" or row["spam_reason"] != reason):
-                    refile_email(row["id"], "Spam", reason)
+                    changes.append((row["id"], "Spam", reason))
                     to_spam += row["folder"] != "Spam"
                 elif not is_spam and row["folder"] == "Spam":
-                    refile_email(row["id"], "Inbox")
+                    changes.append((row["id"], "Inbox", ""))
                     to_inbox += 1
-        except Exception as exc:
+            refile_emails_batch(changes)
+            emails = [Email.from_row(row) for row in get_saved_emails()] if changes else None
+            return to_spam, to_inbox, emails
+
+        def on_done(result):
+            self._rechecking = False
+            if self._active_dialog is not None:
+                self._active_dialog.set_rechecking(False)
+            to_spam, to_inbox, emails = result
+            if emails is not None:
+                self.emails_reloaded.emit(emails)
+            if to_spam or to_inbox:
+                self.status.emit(f"Re-checked: {to_spam} moved to Spam, {to_inbox} moved back to Inbox.")
+            else:
+                self.status.emit("Re-checked: nothing to move.")
+
+        def on_err(exc):
+            self._rechecking = False
+            if self._active_dialog is not None:
+                self._active_dialog.set_rechecking(False)
             self.status.emit(f"Could not re-check mail: {exc}")
-            return
-        self.changed.emit()
-        if to_spam or to_inbox:
-            self.status.emit(f"Re-checked: {to_spam} moved to Spam, {to_inbox} moved back to Inbox.")
-        else:
-            self.status.emit("Re-checked: nothing to move.")
+
+        self._tasks.run(work, on_success=on_done, on_error=on_err)
 
     # --- From the mail menu ---------------------------------------------------
     def mark_as_spam(self, email, choice):
-        """choice: "move" (just move it), "sender" or "domain" (also block that)."""
-        try:
-            move_email(email.id, "Spam")
-            pattern = self._pattern(email.sender, choice)
+        """choice: "move" (just move it), "sender" or "domain" (also block that). Runs off the UI thread."""
+        email_id = email.id
+        pattern = self._pattern(email.sender, choice)
+        if pattern:
+            self.status.emit(f"Blocking {pattern}…")
+        else:
+            self.status.emit("Moving to Spam…")
+
+        def work():
+            move_email(email_id, "Spam")
+            saved_pattern = None
             moved = 0
             if pattern:
-                pattern = add_spam_rule(pattern, "block")
-                moved = self._apply_rule(pattern, "block")
-        except ValueError as exc:
+                saved_pattern = add_spam_rule(pattern, "block")
+                moved = self._apply_rule_db(saved_pattern, "block")
+            emails = [Email.from_row(row) for row in get_saved_emails()]
+            return saved_pattern, moved, emails
+
+        def on_done(result):
+            saved_pattern, moved, emails = result
+            self.emails_reloaded.emit(emails)
+            if saved_pattern:
+                self._report_rule(saved_pattern, "block", moved)
+            else:
+                self.status.emit("Moved to Spam.")
+
+        def on_err(exc):
             self.status.emit(f"Could not mark as spam: {exc}")
-            return
-        self.changed.emit()
-        if pattern:
-            self._report_rule(pattern, "block", moved)
-        else:
-            self.status.emit("Moved to Spam.")
+
+        self._tasks.run(work, on_success=on_done, on_error=on_err)
 
     def mark_not_spam(self, email, choice):
-        """choice: "move" (just move it back) or "sender" (also always allow that sender)."""
-        try:
-            move_email(email.id, "Inbox")
-            pattern = self._pattern(email.sender, choice)
+        """choice: "move" (just move it back) or "sender" (also always allow that sender). Runs off the UI thread."""
+        email_id = email.id
+        pattern = self._pattern(email.sender, choice)
+        if pattern:
+            self.status.emit(f"Allowing {pattern}…")
+        else:
+            self.status.emit("Moving to Inbox…")
+
+        def work():
+            move_email(email_id, "Inbox")
+            saved_pattern = None
             moved = 0
             if pattern:
-                pattern = add_spam_rule(pattern, "allow")
-                moved = self._apply_rule(pattern, "allow")
-        except ValueError as exc:
+                saved_pattern = add_spam_rule(pattern, "allow")
+                moved = self._apply_rule_db(saved_pattern, "allow")
+            emails = [Email.from_row(row) for row in get_saved_emails()]
+            return saved_pattern, moved, emails
+
+        def on_done(result):
+            saved_pattern, moved, emails = result
+            self.emails_reloaded.emit(emails)
+            if saved_pattern:
+                self._report_rule(saved_pattern, "allow", moved)
+            else:
+                self.status.emit("Moved to Inbox.")
+
+        def on_err(exc):
             self.status.emit(f"Could not move the mail: {exc}")
-            return
-        self.changed.emit()
-        if pattern:
-            self._report_rule(pattern, "allow", moved)
-        else:
-            self.status.emit("Moved to Inbox.")
+
+        self._tasks.run(work, on_success=on_done, on_error=on_err)
 
     @staticmethod
     def _pattern(sender, choice):

@@ -1,10 +1,10 @@
 """The Email record the rest of the app works with (one row of the emails table)."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from email.utils import formataddr, getaddresses, parseaddr
-from typing import Any, Mapping
+from typing import Any, Mapping, Optional
 
 from models.search import match_query
 
@@ -36,6 +36,8 @@ class Email:
     attachment_count: int = 0  # Files listed with the mail (inline images not counted)
     attachment_names: str = ""  # Space-joined filenames for search
     spam_reason: str = ""  # Why the spam filter put it in Spam ('' if it didn't)
+    _display_name_cache: Optional[str] = field(default=None, init=False, repr=False, compare=False)
+    _search_cache: Any = field(default=None, init=False, repr=False, compare=False)
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "Email":
@@ -86,8 +88,12 @@ class Email:
     @property
     def display_name(self) -> str:
         """Only the name part of "Name <address>"."""
+        if self._display_name_cache is not None:
+            return self._display_name_cache
         who = self.correspondent
-        return re.sub(r"\s*<[^>]*>\s*$", "", who).strip().strip('"') or who
+        name = re.sub(r"\s*<[^>]*>\s*$", "", who).strip().strip('"') or who
+        self._display_name_cache = name
+        return name
 
     def matches(self, query: str) -> bool:
         """Case-insensitive search supporting multiple terms, phrases, exclusions and operators."""

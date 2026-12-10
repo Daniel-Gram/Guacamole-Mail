@@ -11,6 +11,7 @@ from SQL.database import (
 )
 from email.utils import parsedate_to_datetime
 from models.attachment import safe_filename
+from mailFunctions import spam_filter
 from mailFunctions.spam_filter import classify
 
 
@@ -170,6 +171,7 @@ def _sync_uid_chunk(client, uids, db_folder, email_sent, role, should_stop):
       new_uids.append(uid)
 
   new_saved = 0
+  spam_ctx = spam_filter.load_context() if (new_uids and role in ("INBOX", "JUNK") and classify is spam_filter.classify) else None
   for start in range(0, len(new_uids), DOWNLOAD_BATCH):
     if should_stop():
       return new_saved, False
@@ -187,7 +189,10 @@ def _sync_uid_chunk(client, uids, db_folder, email_sent, role, should_stop):
         # folder (we decide ourselves). Only the local folder changes: the server copy stays where it
         # is (server_folder), so Trash/delete still work on it.
         try:
-          is_spam, reason = classify(parsed_mail)
+          if spam_ctx is not None:
+            is_spam, reason = classify(parsed_mail, spam_ctx)
+          else:
+            is_spam, reason = classify(parsed_mail)
         except Exception as exc:
           print(f"Spam filter failed, keeping the mail in Inbox: {exc}")
           is_spam, reason = False, ""

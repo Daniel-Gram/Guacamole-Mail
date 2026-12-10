@@ -9,12 +9,15 @@ import os
 from datetime import date, timedelta
 from email.utils import getaddresses
 
-from PySide6.QtCore import QDate, QEvent, QItemSelectionModel, QPoint, QSettings, QStandardPaths, Qt, QUrl, Signal
+from PySide6.QtCore import (
+    QAbstractTableModel, QDate, QEvent, QItemSelectionModel, QModelIndex, QPoint, QSettings, QStandardPaths, Qt,
+    QTimer, QUrl, Signal,
+)
 from PySide6.QtGui import QAction, QColor, QContextMenuEvent, QCursor, QDesktopServices, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDateEdit, QFileDialog, QFormLayout, QFrame,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
-    QScrollArea, QSplitter, QTableWidgetItem, QStackedWidget, QVBoxLayout, QWidget,
+    QScrollArea, QSplitter, QStackedWidget, QTableView, QVBoxLayout, QWidget,
 )
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -47,6 +50,98 @@ class MailPage(QWebEnginePage):
         page = QWebEnginePage(self)
         page.urlChanged.connect(lambda url: (QDesktopServices.openUrl(url), page.deleteLater()))
         return page
+
+
+class MailTableModel(QAbstractTableModel):
+    """Virtual table model for the mail list: Qt only queries cells visible in the viewport."""
+
+    def __init__(self, base_font: QFont, unread_icon, read_icon, attachment_icon, parent=None):
+        super().__init__(parent)
+        self._emails = []
+        self._headers = ["From", "Subject", "Date"]
+        self._regular_font = QFont(base_font)
+        self._regular_font.setBold(False)
+        self._bold_font = QFont(base_font)
+        self._bold_font.setBold(True)
+        self._text_color = QColor(theme.TEXT)
+        self._muted_color = QColor(theme.TEXT_MUTED)
+        self._unread_icon = unread_icon
+        self._read_icon = read_icon
+        self._attachment_icon = attachment_icon
+
+    def rowCount(self, parent=QModelIndex()):
+        if parent.isValid():
+            return 0
+        return len(self._emails)
+
+    def columnCount(self, parent=QModelIndex()):
+        if parent.isValid():
+            return 0
+        return 3
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
+            if 0 <= section < len(self._headers):
+                return self._headers[section]
+        return None
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid():
+            return None
+        row = index.row()
+        if not 0 <= row < len(self._emails):
+            return None
+        email = self._emails[row]
+        col = index.column()
+        unread = email.is_unread
+
+        if role == Qt.ItemDataRole.DisplayRole:
+            if col == 0:
+                return email.display_name or ("(no recipient)" if email.is_draft else "")
+            if col == 1:
+                return email.subject or "(no subject)"
+            if col == 2:
+                if email.is_outgoing and not email.is_draft and not email.sent:
+                    return "Sending…"
+                return friendly_date(email.date)
+        elif role == Qt.ItemDataRole.FontRole:
+            return self._bold_font if unread else self._regular_font
+        elif role == Qt.ItemDataRole.DecorationRole:
+            if col == 0:
+                return self._unread_icon if unread else self._read_icon
+            if col == 1 and email.attachment_count:
+                return self._attachment_icon
+        elif role == Qt.ItemDataRole.ForegroundRole:
+            if col == 2:
+                return self._text_color if unread else self._muted_color
+        elif role == Qt.ItemDataRole.ToolTipRole:
+            if col == 0:
+                return email.correspondent
+            if col == 1:
+                subj = email.subject or "(no subject)"
+                if email.attachment_count:
+                    return f"{subj}  ·  {email.attachment_count} attachment(s)"
+                return subj
+            if col == 2:
+                if email.is_outgoing and not email.is_draft and not email.sent:
+                    return "Sending…"
+                return friendly_date(email.date)
+        return None
+
+    def set_emails(self, emails, folder):
+        first_header = "To" if folder in ("Outbox", "Drafts") else "From"
+        header_changed = first_header != self._headers[0]
+        self.beginResetModel()
+        self._emails = list(emails)
+        self._headers[0] = first_header
+        self.endResetModel()
+        if header_changed:
+            self.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, 0)
+
+    def update_row(self, row, email):
+        if 0 <= row < len(self._emails):
+            self._emails[row] = email
+            self.dataChanged.emit(self.index(row, 0), self.index(row, 2))
 
 
 class MainWindow(QMainWindow):
@@ -86,6 +181,13 @@ class MainWindow(QMainWindow):
         self._shown_folder = None
         self._shown_ids = []
         self._shown_mail_key = None
+        self._updating_table = False
+
+        # Debounces free-text search/filter typing so rapid keystrokes don't re-filter on every character
+        self._filter_debounce = QTimer(self)
+        self._filter_debounce.setSingleShot(True)
+        self._filter_debounce.setInterval(120)
+        self._filter_debounce.timeout.connect(self._emit_filters)
 
         self.setWindowTitle(APP_NAME)
         # Tall enough for the sidebar with My Folders expanded (at least two folders visible)
@@ -245,7 +347,9 @@ class MainWindow(QMainWindow):
         grid = self.ui.gridLayout
         for widget in (self.ui.searchBar, self.ui.tableWidget, self.ui.textBrowser):
             grid.removeWidget(widget)
+        self.ui.tableWidget.deleteLater()  # Replaced by a virtual QTableView below for 2,000+ mail speed
         self.ui.textBrowser.deleteLater()  # Replaced by a real browser engine below
+        self.mail_table = QTableView()
         grid.setContentsMargins(0, 0, 0, 0)
 
         self.ui.horizontalLayout.setContentsMargins(12, 12, 12, 8)
@@ -308,7 +412,7 @@ class MainWindow(QMainWindow):
         self.filter_bar.hide()
         list_layout.addWidget(self.filter_bar)
 
-        list_layout.addWidget(self.ui.tableWidget, 1)
+        list_layout.addWidget(self.mail_table, 1)
 
         # Right: reading pane with header card + mail view
         pane = QFrame()
@@ -406,9 +510,14 @@ class MainWindow(QMainWindow):
         grid.addWidget(self.pages, 0, 0)
 
     def configure_table(self):
-        table = self.ui.tableWidget
-        table.setColumnCount(3)
-        table.setHorizontalHeaderLabels(["From", "Subject", "Date"])
+        table = self.mail_table
+        self.unread_icon = theme.dot_icon(theme.AVOCADO)
+        self.read_icon = theme.dot_icon("transparent")
+        self.attachment_icon = theme.icon("attachment", theme.TEXT_MUTED)
+        self.mail_model = MailTableModel(
+            table.font(), self.unread_icon, self.read_icon, self.attachment_icon, table
+        )
+        table.setModel(self.mail_model)
         table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -418,18 +527,19 @@ class MainWindow(QMainWindow):
         table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         table.setTextElideMode(Qt.TextElideMode.ElideRight)
         table.setSortingEnabled(False)
-        table.verticalHeader().setVisible(False)
-        table.verticalHeader().setDefaultSectionSize(40)
+        vheader = table.verticalHeader()
+        vheader.setVisible(False)
+        # Fixed row height lets Qt calculate scrollbar geometry in O(1) without measuring thousands of rows
+        vheader.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        vheader.setDefaultSectionSize(40)
         header = table.horizontalHeader()
         header.setHighlightSections(False)
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
         table.setColumnWidth(0, 140)
-        self.unread_icon = theme.dot_icon(theme.AVOCADO)
-        self.read_icon = theme.dot_icon("transparent")
-        self.attachment_icon = theme.icon("attachment", theme.TEXT_MUTED)
+        table.setColumnWidth(2, 82)
 
         # Right-click menu on mails. The right-click itself must not select (and so open and
         # mark as read) the mail, so the press is swallowed in eventFilter.
@@ -519,26 +629,29 @@ class MainWindow(QMainWindow):
         self.ui.actionLogout.triggered.connect(self.logout_requested)
         self.logout_button.clicked.connect(self.logout_requested)
         self.ui.searchBar.textChanged.connect(self._on_search_bar_changed)
+        self.ui.searchBar.returnPressed.connect(self._emit_filters_now)
         self.filter_button.toggled.connect(self.filter_panel.setVisible)
         self.clear_filters_button.clicked.connect(self.clear_search)
         self.filter_reset_button.clicked.connect(self.clear_search)
-        self.filter_unread.toggled.connect(self._emit_filters)
-        self.filter_attachments.toggled.connect(self._emit_filters)
+        self.filter_unread.toggled.connect(self._emit_filters_now)
+        self.filter_attachments.toggled.connect(self._emit_filters_now)
         self.filter_date_preset.currentIndexChanged.connect(self._on_date_preset_changed)
         self.filter_from_enabled.toggled.connect(self._on_custom_date_toggled)
         self.filter_to_enabled.toggled.connect(self._on_custom_date_toggled)
-        self.filter_date_from.dateChanged.connect(self._emit_filters)
-        self.filter_date_to.dateChanged.connect(self._emit_filters)
-        self.filter_sender.textChanged.connect(self._emit_filters)
-        self.filter_subject.textChanged.connect(self._emit_filters)
-        self.filter_scope.currentIndexChanged.connect(self._emit_filters)
-        self.filter_sort.currentIndexChanged.connect(self._emit_filters)
-        self.ui.tableWidget.itemSelectionChanged.connect(self.selection_changed)
+        self.filter_date_from.dateChanged.connect(self._emit_filters_now)
+        self.filter_date_to.dateChanged.connect(self._emit_filters_now)
+        self.filter_sender.textChanged.connect(self._schedule_filters)
+        self.filter_sender.returnPressed.connect(self._emit_filters_now)
+        self.filter_subject.textChanged.connect(self._schedule_filters)
+        self.filter_subject.returnPressed.connect(self._emit_filters_now)
+        self.filter_scope.currentIndexChanged.connect(self._emit_filters_now)
+        self.filter_sort.currentIndexChanged.connect(self._emit_filters_now)
+        self.mail_table.selectionModel().selectionChanged.connect(self._on_table_selection_changed)
         self.empty_trash_button.clicked.connect(self.empty_trash_requested)
         self.edit_draft_button.clicked.connect(self.edit_draft_requested)
         self.contacts_button.clicked.connect(self.contacts_requested)
         self.new_contact_button.clicked.connect(self.new_contact_requested)
-        self.ui.tableWidget.doubleClicked.connect(lambda index: self.row_activated.emit(index.row()))
+        self.mail_table.doubleClicked.connect(lambda index: self.row_activated.emit(index.row()))
 
     # --- Folders ("My Folders") ------------------------------------------
     def _button_for_folder(self, folder):
@@ -664,9 +777,13 @@ class MainWindow(QMainWindow):
     def contacts_page_shown(self):
         return self.pages.currentIndex() == 1
 
+    def _on_table_selection_changed(self, *_args):
+        if not self._updating_table:
+            self.selection_changed.emit()
+
     def show_emails(self, emails, folder, selected_id=None):
-        """Rebuilds the list while preserving vertical scroll position and selection without auto-scrolling."""
-        table = self.ui.tableWidget
+        """Updates the virtual mail list while preserving vertical scroll position and selection."""
+        table = self.mail_table
         btn = self._button_for_folder(folder)
         # The background sync also calls this; don't steal the highlight from Contacts
         if btn is not None and not self.contacts_page_shown():
@@ -687,21 +804,19 @@ class MainWindow(QMainWindow):
                 anchor_id = self._shown_ids[top_row]
                 anchor_old_row = top_row
 
-        # Block signals and repaints so selection_changed isn't emitted and the list updates in one clean frame
-        blocked = table.blockSignals(True)
+        ids = [email.id for email in emails]
+        id_to_row = {mail_id: idx for idx, mail_id in enumerate(ids)}
+
+        # Suppress selection signals and intermediate paints so the table updates in one clean frame
+        self._updating_table = True
         table.setUpdatesEnabled(False)
         try:
-            table.clearSelection()
-            table.clearContents()
-            table.setRowCount(len(emails))
-            table.setHorizontalHeaderLabels(["To" if folder in ("Outbox", "Drafts") else "From", "Subject", "Date"])
-            for row, email in enumerate(emails):
-                self.update_row(row, email)
-            ids = [email.id for email in emails]
-            if selected_id in ids:
-                row = ids.index(selected_id)
-                idx = table.model().index(row, 0)
-                sel = table.selectionModel()
+            self.mail_model.set_emails(emails, folder)
+            sel = table.selectionModel()
+            sel.clearSelection()
+            if selected_id in id_to_row:
+                row = id_to_row[selected_id]
+                idx = self.mail_model.index(row, 0)
                 # Set selection without calling scrollTo(), so background refreshes never yank the scrollbar
                 sel.setCurrentIndex(idx, QItemSelectionModel.SelectionFlag.NoUpdate)
                 sel.select(
@@ -710,11 +825,11 @@ class MainWindow(QMainWindow):
                 )
         finally:
             table.setUpdatesEnabled(True)
-            table.blockSignals(blocked)
+            self._updating_table = False
 
         target_scroll = saved_scroll
-        if anchor_id is not None and anchor_id in ids:
-            delta = ids.index(anchor_id) - anchor_old_row
+        if anchor_id is not None and anchor_id in id_to_row:
+            delta = id_to_row[anchor_id] - anchor_old_row
             if delta:
                 step = (1 if table.verticalScrollMode() == QAbstractItemView.ScrollMode.ScrollPerItem
                         else table.verticalHeader().defaultSectionSize())
@@ -725,32 +840,10 @@ class MainWindow(QMainWindow):
         self._shown_ids = ids
 
     def update_row(self, row, email):
-        table = self.ui.tableWidget
-        if email.is_outgoing and not email.is_draft and not email.sent:
-            date = "Sending…"
-        else:
-            date = friendly_date(email.date)  # For a draft: when it was last saved
-        unread = email.is_unread
-
-        font = QFont(table.font())
-        font.setBold(unread)
-        name = email.display_name or ("(no recipient)" if email.is_draft else "")
-        values = (name, email.subject or "(no subject)", date)
-        for col, value in enumerate(values):
-            item = QTableWidgetItem(value)
-            item.setFont(font)
-            item.setToolTip(email.correspondent if col == 0 else value)
-            if col == 0:
-                item.setIcon(self.unread_icon if unread else self.read_icon)
-            if col == 1 and email.attachment_count:
-                item.setIcon(self.attachment_icon)
-                item.setToolTip(f"{value}  ·  {email.attachment_count} attachment(s)")
-            if col == 2:
-                item.setForeground(QColor(theme.TEXT if unread else theme.TEXT_MUTED))
-            table.setItem(row, col, item)
+        self.mail_model.update_row(row, email)
 
     def eventFilter(self, obj, event):
-        table = self.ui.tableWidget
+        table = self.mail_table
         if (obj is table.viewport() and event.type() == QEvent.Type.MouseButtonPress
                 and event.button() == Qt.MouseButton.RightButton):
             return True  # Keep the selection; the context menu still opens
@@ -759,13 +852,13 @@ class MainWindow(QMainWindow):
             # Menu key: open the menu for the selected mail, next to its row
             row = self.selected_row()
             if row is not None:
-                rect = table.visualRect(table.model().index(row, 1))
+                rect = table.visualRect(self.mail_model.index(row, 1))
                 self.mail_menu_requested.emit(row, table.viewport().mapToGlobal(rect.center()))
             return True
         return super().eventFilter(obj, event)
 
     def _on_table_context_menu(self, pos):
-        table = self.ui.tableWidget
+        table = self.mail_table
         index = table.indexAt(pos)
         if index.isValid():
             self.mail_menu_requested.emit(index.row(), table.viewport().mapToGlobal(pos))
@@ -879,7 +972,7 @@ class MainWindow(QMainWindow):
 
     def selected_row(self):
         """Index of the selected row, or None."""
-        rows = self.ui.tableWidget.selectionModel().selectedRows()
+        rows = self.mail_table.selectionModel().selectedRows()
         return rows[0].row() if rows else None
 
     def set_folder_counts(self, counts):
@@ -1011,17 +1104,26 @@ class MainWindow(QMainWindow):
 
     def _on_search_bar_changed(self, text):
         self.search_changed.emit(text)
+        self._schedule_filters()
+
+    def _schedule_filters(self, *_args):
+        """Debounces rapid typing in search/filter text fields before running a search."""
+        self._filter_debounce.start()
+
+    def _emit_filters_now(self, *_args):
+        """Applies filter changes immediately (checkboxes, dropdowns, Enter, Clear)."""
+        self._filter_debounce.stop()
         self._emit_filters()
 
     def _on_date_preset_changed(self):
         is_custom = self.filter_date_preset.currentData() == "custom"
         self.custom_date_widget.setVisible(is_custom)
-        self._emit_filters()
+        self._emit_filters_now()
 
     def _on_custom_date_toggled(self):
         self.filter_date_from.setEnabled(self.filter_from_enabled.isChecked())
         self.filter_date_to.setEnabled(self.filter_to_enabled.isChecked())
-        self._emit_filters()
+        self._emit_filters_now()
 
     def _emit_filters(self, *_args):
         self.filters_changed.emit(self.current_filters())
@@ -1088,7 +1190,7 @@ class MainWindow(QMainWindow):
         finally:
             for w, was in zip(widgets, prev):
                 w.blockSignals(was)
-        self._emit_filters()
+        self._emit_filters_now()
 
     def focus_search(self):
         self.ui.searchBar.setFocus()

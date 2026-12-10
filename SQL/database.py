@@ -21,20 +21,41 @@ def _default_db_path() -> str:
 DB_PATH = _default_db_path()
 ROOT_FOLDER_NAME = "My Folders"
 RESERVED_FOLDER_NAMES = frozenset({"inbox", "drafts", "outbox", "sent", "spam", "trash", "my folders"})
+_INITIALIZED_DB_KEY = None  # (abspath, st_ino) of the last initialized SQLite file
 
 
 def get_db():
     parent = os.path.dirname(DB_PATH)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30.0)
     conn.row_factory = sqlite3.Row  # Lets us access columns by name (e.g. row['subject'])
+    conn.execute("PRAGMA busy_timeout = 30000")
     return conn
 
 
+def _db_file_key():
+    if DB_PATH == ":memory:":
+        return None
+    try:
+        abs_path = os.path.abspath(DB_PATH)
+        st = os.stat(abs_path)
+        return (abs_path, st.st_ino)
+    except OSError:
+        return None
+
+
 def init_db():
+    global _INITIALIZED_DB_KEY
+    key = _db_file_key()
+    if key is not None and key == _INITIALIZED_DB_KEY:
+        return
     # Creates the tables if they do not exist yet.
     with get_db() as conn:
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")
+        except sqlite3.OperationalError:
+            pass  # Read-only or unsupported filesystem; default journal mode still works
         conn.execute("""
             CREATE TABLE IF NOT EXISTS emails (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -166,9 +187,14 @@ def init_db():
                 backfill_done BOOL NOT NULL DEFAULT 0
             )
         """)
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS emails_folder_date ON emails (folder, date_str DESC)")
+        except sqlite3.OperationalError:
+            pass
         conn.commit()
     # Only the file owner may read the database, since it contains the password.
     os.chmod(DB_PATH, 0o600)
+    _INITIALIZED_DB_KEY = _db_file_key()
 
 
 def save_email(email_data: Dict[str, Any]) -> bool:
@@ -284,11 +310,18 @@ def get_saved_emails() -> List[Dict[str, Any]]:
         # attachment_count & attachment_names: files shown in the list (not inline images). Never loads file data.
         cur.execute("""
             SELECT emails.*,
-                   (SELECT COUNT(*) FROM attachments a WHERE a.email_id = emails.id AND a.inline = 0)
-                   AS attachment_count,
-                   COALESCE((SELECT GROUP_CONCAT(a.filename, ' ') FROM attachments a WHERE a.email_id = emails.id AND a.inline = 0), '')
-                   AS attachment_names
-            FROM emails ORDER BY date_str DESC
+                   COALESCE(att.attachment_count, 0) AS attachment_count,
+                   COALESCE(att.attachment_names, '') AS attachment_names
+            FROM emails
+            LEFT JOIN (
+                SELECT email_id,
+                       COUNT(*) AS attachment_count,
+                       GROUP_CONCAT(filename, ' ') AS attachment_names
+                FROM attachments
+                WHERE inline = 0
+                GROUP BY email_id
+            ) att ON att.email_id = emails.id
+            ORDER BY emails.date_str DESC
         """)
         return [dict(row) for row in cur.fetchall()]
 
@@ -579,6 +612,14 @@ def find_contact_by_email(email: str) -> Dict[str, Any] | None:
         return dict(row) if row else None
 
 
+def get_contact_emails() -> set:
+    """Lowercased set of all non-empty contact email addresses (one query for batch checks)."""
+    init_db()
+    with get_db() as conn:
+        rows = conn.execute("SELECT lower(email) AS email FROM contacts WHERE email != ''").fetchall()
+        return {row["email"].strip() for row in rows if row["email"]}
+
+
 def create_contact(name: str, email: str = "", phone: str = "", notes: str = "") -> int:
     """Adds a contact and returns its id. Raises ValueError if the email is already in use."""
     init_db()
@@ -753,12 +794,42 @@ def move_sender_mail(pattern: str, from_folder: str, to_folder: str, reason: str
     from mailFunctions.spam_filter import match_sender  # Lazy: avoids an import cycle
     clean = normalize_spam_pattern(pattern)
     with get_db() as conn:
-        rows = conn.execute("SELECT * FROM emails WHERE folder = ? ORDER BY id", (from_folder,)).fetchall()
+        # Select only the lightweight columns needed (never load body/body_html for thousands of rows)
+        rows = conn.execute(
+            "SELECT id, message_id, sender, folder, email_sent, server_folder FROM emails WHERE folder = ? ORDER BY id",
+            (from_folder,),
+        ).fetchall()
         moved = [row for row in rows if match_sender(row["sender"], [clean])]
+        if not moved:
+            return 0
+
+        pending_rows = []
+        update_rows = []
+        new_reason = reason if to_folder == "Spam" else ""
         for row in moved:
-            _move_row_to_folder(conn, row, to_folder)
-            if to_folder == "Spam" and reason:
-                conn.execute("UPDATE emails SET spam_reason = ? WHERE id = ?", (reason, row["id"]))
+            server_folder = row["server_folder"] or ""
+            if to_folder == "Trash" and server_folder in ("INBOX", "SENT", "JUNK"):
+                pending_rows.append(("trash", row["message_id"], server_folder, "TRASH"))
+                server_folder = "TRASH"
+            elif row["folder"] == "Trash" and to_folder != "Trash" and server_folder == "TRASH":
+                server_folder = "SENT" if row["email_sent"] else "INBOX"
+                pending_rows.append(("restore", row["message_id"], "TRASH", server_folder))
+            update_rows.append((to_folder, server_folder, new_reason, row["id"]))
+
+        if pending_rows:
+            conn.executemany(
+                "INSERT INTO pending_actions (kind, message_id, source, target) VALUES (?, ?, ?, ?)",
+                pending_rows,
+            )
+        conn.executemany(
+            """
+            UPDATE emails
+            SET mark_read = CASE WHEN folder = 'Outbox' THEN 1 ELSE mark_read END,
+                folder = ?, server_folder = ?, spam_reason = ?, user_sorted = 1
+            WHERE id = ?
+            """,
+            update_rows,
+        )
         conn.commit()
         return len(moved)
 
@@ -792,6 +863,16 @@ def is_reply_to_our_mail(in_reply_to: str) -> bool:
         return row is not None
 
 
+def sent_message_ids() -> set:
+    """Set of all Message-IDs of mail we sent (one query for fast batch spam checks)."""
+    init_db()
+    with get_db() as conn:
+        rows = conn.execute(
+            f"SELECT message_id FROM emails WHERE {_OUR_SENT_MAIL} AND message_id IS NOT NULL AND message_id != ''"
+        ).fetchall()
+        return {row["message_id"].strip().strip("<>") for row in rows}
+
+
 def get_filtered_mail() -> List[Dict[str, Any]]:
     """
     Mail the spam filter may sort again ("Re-check mail"): mail in Inbox or Spam that the user has
@@ -816,6 +897,26 @@ def refile_email(ID, folder: str, spam_reason: str = ""):
     with get_db() as conn:
         conn.execute("UPDATE emails SET folder = ?, spam_reason = ? WHERE id = ? AND folder IN ('Inbox', 'Spam')",
                      (folder, spam_reason if folder == "Spam" else "", ID))
+        conn.commit()
+
+
+def refile_emails_batch(changes: List[tuple]) -> None:
+    """
+    Applies many (email_id, folder, spam_reason) refiles in a single SQLite transaction.
+    Used by Re-check mail so thousands of mails update in milliseconds instead of thousands of commits.
+    """
+    if not changes:
+        return
+    params = []
+    for email_id, folder, spam_reason in changes:
+        if folder not in ("Inbox", "Spam"):
+            raise ValueError("The spam filter only moves mail between Inbox and Spam")
+        params.append((folder, spam_reason if folder == "Spam" else "", email_id))
+    with get_db() as conn:
+        conn.executemany(
+            "UPDATE emails SET folder = ?, spam_reason = ? WHERE id = ? AND folder IN ('Inbox', 'Spam')",
+            params,
+        )
         conn.commit()
 
 

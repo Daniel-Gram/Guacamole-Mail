@@ -21,7 +21,7 @@ def _set_macos_app_name(name: str, *, update_dock: bool = False):
     Setting CFBundleName/CFBundleDisplayName + processName before QApplication sets the menu bar
     and bundle identity; updating LaunchServices after QApplication updates the Dock hover label.
     """
-    if sys.platform != "darwin":
+    if sys.platform != "darwin" or getattr(sys, "frozen", False):
         return
     try:
         objc = ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc"))
@@ -83,7 +83,7 @@ def _unhide_macos_qt_plugins():
       'Could not find the Qt platform plugin "cocoa" in ""'
     Clearing UF_HIDDEN on PySide6's Qt/plugins directory before QApplication starts fixes it permanently.
     """
-    if sys.platform != "darwin" or not hasattr(os, "chflags") or not hasattr(stat, "UF_HIDDEN"):
+    if sys.platform != "darwin" or getattr(sys, "frozen", False) or not hasattr(os, "chflags") or not hasattr(stat, "UF_HIDDEN"):
         return
     plugins_dir = os.path.join(os.path.dirname(PySide6.__file__), "Qt", "plugins")
     if not os.path.isdir(plugins_dir):

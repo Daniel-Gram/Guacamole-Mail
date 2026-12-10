@@ -1,14 +1,32 @@
 import os
 import sqlite3
+import sys
 import uuid
 from typing import Any, Dict, List
 
-DB_PATH = "SQL/mails.db"
+
+def _default_db_path() -> str:
+    """When packaged as a .app/.exe, store mails.db in the OS app-data folder (never inside the read-only bundle)."""
+    if not getattr(sys, "frozen", False):
+        return "SQL/mails.db"
+    if sys.platform == "darwin":
+        base = os.path.expanduser("~/Library/Application Support/GuacMail")
+    elif sys.platform == "win32":
+        base = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "GuacMail")
+    else:
+        base = os.path.join(os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")), "GuacMail")
+    return os.path.join(base, "mails.db")
+
+
+DB_PATH = _default_db_path()
 ROOT_FOLDER_NAME = "My Folders"
 RESERVED_FOLDER_NAMES = frozenset({"inbox", "drafts", "outbox", "sent", "spam", "trash", "my folders"})
 
 
 def get_db():
+    parent = os.path.dirname(DB_PATH)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row  # Lets us access columns by name (e.g. row['subject'])
     return conn
